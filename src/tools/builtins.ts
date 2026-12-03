@@ -3,8 +3,9 @@ import { Instructions, readSkill, type Skill } from '../context/instructions.js'
 import { Workspace } from './workspace.js';
 import { applyChanges, preparePatch } from './patch.js';
 import { runShell } from './shell.js';
+import { JOB_TIMEOUT_LIMIT, JOB_WAIT_LIMIT, type OnExit, type ShellJobTools } from './jobs.js';
 import { integer, params, str, ToolRegistry } from './registry.js';
-export function registerBuiltins(registry: ToolRegistry, workspace: Workspace, algorithms: Algorithms, instructions: Instructions, skills: Skill[], emit: Emit): void {
+export function registerBuiltins(registry: ToolRegistry, workspace: Workspace, algorithms: Algorithms, instructions: Instructions, skills: Skill[], emit: Emit, jobs?: ShellJobTools): void {
   registry.register({ name: 'list_files', effect: 'read', description: 'List workspace text/code paths; skips .git, .env, node_modules, generated output and symlinks. Bounded traversal; not gitignore-aware.',
     parameters: params({ path: str() }, []),
     async prepare(a) { return { preview: String(a.path ?? '.'), run: async () => workspace.files(a.path as string ?? '.') }; },
@@ -68,10 +69,39 @@ export function registerBuiltins(registry: ToolRegistry, workspace: Workspace, a
       } };
     },
   });
-  registry.register({ name: 'shell', effect: 'shell', description: 'Execute a local /bin/sh command in the workspace. NOT sandboxed. Requires explicit shell enablement and policy approval. Output and time are bounded.',
-    parameters: params({ command: str(8000), timeout_ms: integer(1, 120_000) }, ['command']),
-    async prepare(a) { return { preview: `cwd: ${workspace.root}\n$ ${a.command}`, run: async signal => runShell(a.command as string, workspace.root, a.timeout_ms as number ?? 30_000, signal) }; },
+  const shellParameters = params({ command: str(8000), timeout_ms: integer(1, jobs ? JOB_TIMEOUT_LIMIT : 120_000) }, ['command']);
+  if (jobs) Object.assign(shellParameters.properties!, {
+    yield_ms: integer(0, JOB_WAIT_LIMIT), on_exit: { type: 'string', enum: ['record', 'resume'] },
   });
+  registry.register({ name: 'shell', effect: 'shell',
+    description: 'Execute a local /bin/sh command in the workspace. Requires shell enablement and policy approval.'
+      + (jobs ? ' For a long command set yield_ms to return a job_id after that wait. timeout_ms is a separate hard runtime limit. Use on_exit=resume when the user expects follow-up work (e.g. fix a failed build); after receiving running, report that the job is pending and release the turn if no other work remains. on_exit=record (default) stores the result for later inspection.' : ''),
+    parameters: shellParameters,
+    async prepare(a) {
+      const command = a.command as string;
+      if (jobs && (a.yield_ms !== undefined || a.on_exit !== undefined)) {
+        const yieldMs = Number(a.yield_ms ?? 1000), timeout = Number(a.timeout_ms ?? JOB_TIMEOUT_LIMIT);
+        const onExit = (a.on_exit ?? 'record') as OnExit;
+        return { preview: `cwd: ${workspace.root}\n$ ${command}\nbackground job, timeout: ${timeout} ms, on exit: ${onExit}`,
+          run: signal => jobs.start(command, yieldMs, timeout, onExit, signal) };
+      }
+      const timeout = Number(a.timeout_ms ?? 30_000);
+      if (timeout > 120_000) throw new Error('For a shell timeout over 120000 ms, set yield_ms to start a managed job');
+      return { preview: `cwd: ${workspace.root}\n$ ${command}`, run: signal => runShell(command, workspace.root, timeout, signal) };
+    },
+  });
+  if (jobs) {
+    registry.register({ name: 'wait_job', effect: 'read',
+      description: 'Wait for a shell job in this conversation and read its new output. Pass the last cursor for incremental output. Use wait_ms=0 for a snapshot.',
+      parameters: params({ job_id: str(36), cursor: integer(0, Number.MAX_SAFE_INTEGER), wait_ms: integer(0, JOB_WAIT_LIMIT) }, ['job_id']),
+      async prepare(a) { return { preview: String(a.job_id), run: signal => jobs.wait(String(a.job_id), Number(a.cursor ?? 0), Number(a.wait_ms ?? 30_000), signal) }; },
+    });
+    registry.register({ name: 'cancel_job', effect: 'state', description: 'Stop a running shell job belonging to this conversation, or cancel its pending automatic continuation.',
+      parameters: params({ job_id: str(36) }), async prepare(a) {
+        return { preview: String(a.job_id), run: async () => ({ cancelled: jobs.cancel(String(a.job_id)) }) };
+      },
+    });
+  }
   registry.register({ name: 'update_plan', effect: 'state', description: 'Replace the task plan with 1–12 steps, at most one in_progress.',
     parameters: params({ steps: { type: 'array', maxItems: 12, items: params({ step: str(500), status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] } }) } }),
     async prepare(a) {

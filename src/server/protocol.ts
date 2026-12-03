@@ -2,6 +2,7 @@ import type { Config, RuntimeSettings, TimeoutSettings } from '../config.js';
 import type { ContextBudget } from '../context/budget.js';
 import type { Event } from '../core/types.js';
 import type { ApprovalRequest } from '../tools/registry.js';
+import type { JobInfo } from '../tools/jobs.js';
 import type { ModelProvider } from '../providers/profiles.js';
 export type { ExtensionInventory } from '../extensions/inventory.js';
 
@@ -51,10 +52,13 @@ export interface SessionSnapshot {
   turn: TurnState | null;
   approvals: PendingApproval[];
   inputs: PendingInput[];
+  /** Servers with background shell support include their current job list. */
+  jobs?: JobInfo[];
 }
 /** Each subscription/reconnection starts with a snapshot; clients replace their view. */
 export type ServerFrame =
   | { type: 'snapshot'; snapshot: SessionSnapshot }
   | { type: 'event'; sessionId: string; turnId: string; event: Event }
-  | { type: 'state'; sessionId: string; turn: TurnState | null; approvals: PendingApproval[]; inputs: PendingInput[] };
+  | { type: 'state'; sessionId: string; turn: TurnState | null; approvals: PendingApproval[]; inputs: PendingInput[] }
+  | { type: 'jobs'; sessionId: string; jobs: JobInfo[] };
 export interface ApiError { error: { code: string; message: string } }

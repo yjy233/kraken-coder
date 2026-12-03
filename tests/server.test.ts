@@ -429,3 +429,153 @@ test('agent-server: new timeout settings apply to the next turn, not an active o
   assert.equal(result.turn?.status, 'failed');
   assert.match(result.turn?.error ?? '', /整轮任务超时/);
 });
+
+// The test controls the real child with a file latch. Its output can only reach the
+// model after the latch is released; watching the job must never launch the command again.
+function startLatchedJob(onExit: 'resume' | 'record' = 'resume') {
+  const command = 'echo launch >> launches; while [ ! -f release ]; do sleep 0.03; done; cat release; exit 7';
+  return { content: '', toolCalls: [{ id: 'launch-job', name: 'shell',
+    arguments: JSON.stringify({ command, yield_ms: 0, timeout_ms: 20_000, on_exit: onExit }) }] };
+}
+function completionMessages(snapshot: SessionSnapshot): Message[] {
+  return snapshot.events.filter(event => event.type === 'message').map(event => event.message as Message).filter(message => !!message.jobResult);
+}
+function gate() {
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  return { release, wait: (signal: AbortSignal) => Promise.race([waiting, delay(5000, undefined, { signal, ref: false })]) };
+}
+
+for (const mode of ['reference', 'learner'] as const) {
+  for (const explicitWait of [false, true]) {
+    test(`agent-server (${mode}): background completion reaches active model exactly once (wait_job=${explicitWait})`, async t => {
+      const draft = gate(), requests: Message[][] = [];
+      const provider: Provider = { name: 'test:job-active', async complete(messages, _tools, signal) {
+        validateHistory(messages);
+        requests.push([...messages]);
+        const last = messages.at(-1)!;
+        if (last.jobResult) return { content: 'processed the exit' };
+        if (last.role === 'user') return startLatchedJob();
+        assert.equal(last.role, 'tool');
+        const result = JSON.parse(last.content).result;
+        assert.equal(result.status, 'running');
+        if (explicitWait) return { content: '', toolCalls: [{ id: 'poll', name: 'wait_job',
+          arguments: JSON.stringify({ job_id: result.job_id, wait_ms: 10_000 }) }] };
+        await draft.wait(signal);
+        return { content: 'draft before completion' };
+      } };
+      const f = await fixture(t, { provider, allowShell: true, config: { ...defaults, mode, approval: 'full-auto' } });
+      const id = await f.create(), first = await f.start(id, 'launch and inspect the result');
+      await until(() => f.snapshot(id), snapshot => explicitWait
+        ? snapshot.events.some(event => event.type === 'tool.start' && event.name === 'wait_job')
+        : requests.length === 2);
+      await writeFile(join(f.root, 'release'), 'stderr-or-stdout-marker');
+      await until(() => f.snapshot(id), snapshot => snapshot.jobs?.[0]?.status === 'failed');
+      draft.release();
+      const settled = await f.settled(id), results = completionMessages(settled);
+      assert.equal(settled.turn?.status, 'completed');
+      assert.equal(settled.turn.id, first.id);
+      assert.equal(requests.length, 3);
+      assert.equal(settled.events.filter(event => event.type === 'turn.started').length, 1);
+      assert.equal(results.length, 1);
+      assert.equal(results[0]!.role, explicitWait ? 'tool' : 'user');
+      assert.equal(results[0]!.jobResult, settled.jobs![0]!.job_id);
+      assert.match(requests[2]!.at(-1)!.content, /stderr-or-stdout-marker/);
+      assert.equal(settled.jobs![0]!.exit_code, 7);
+      assert.equal(await readFile(join(f.root, 'launches'), 'utf8'), 'launch\n');
+    });
+  }
+}
+
+test('agent-server: a disconnected session wakes after another session releases the workspace', async t => {
+  const otherTurn = gate(), wake = gate(), requests: Message[][] = [];
+  const provider: Provider = { name: 'test:job-idle', async complete(messages, _tools, signal) {
+    validateHistory(messages);
+    requests.push([...messages]);
+    const last = messages.at(-1)!;
+    if (last.content === 'other work') { await otherTurn.wait(signal); return { content: 'other done' }; }
+    if (last.jobResult) {
+      await wake.wait(signal);
+      return { content: 'inspected the completed job' };
+    }
+    return last.role === 'tool' ? { content: 'waiting for the job' } : startLatchedJob();
+  } };
+  const f = await fixture(t, { provider, allowShell: true, config: { ...defaults, approval: 'full-auto' } });
+  const owner = await f.create(), other = await f.create();
+  const stream = await watch(f.server, owner);
+  try {
+    await f.start(owner, 'inspect this job when it finishes');
+    await until(() => stream.frames, frames => frames.some(frame => frame.type === 'jobs' && frame.jobs.some(job => job.status === 'running')));
+  } finally { await stream.close(); }
+  const original = await f.settled(owner);
+  await f.start(other, 'other work');
+  await until(() => requests.length, count => count === 3);
+  await writeFile(join(f.root, 'release'), 'terminal-payload');
+  const waiting = await until(() => f.snapshot(owner), snapshot => snapshot.jobs?.[0]?.status === 'failed');
+  assert.equal(requests.length, 3);
+  assert.equal(waiting.turn?.id, original.turn!.id);
+  otherTurn.release();
+  await until(() => requests.length, count => count === 4);
+  const tooLate = await f.request(`/sessions/${owner}/jobs/${waiting.jobs![0]!.job_id}/cancel`, {});
+  assert.equal(tooLate.status, 409);
+  assert.equal((await tooLate.json()).error.code, 'wake_started');
+  wake.release();
+  const woke = await until(() => f.snapshot(owner), snapshot => snapshot.turn?.status === 'completed' && snapshot.turn.id !== original.turn!.id);
+  assert.equal((await f.settled(other)).turn?.status, 'completed');
+  const starts = woke.events.filter(event => event.type === 'turn.started');
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1]!.trigger, 'job');
+  assert.equal(starts[1]!.originTurnId, original.turn!.id);
+  assert.equal(completionMessages(woke).length, 1);
+  assert.equal(requests.length, 4);
+  assert.match(requests[3]!.at(-1)!.content, /terminal-payload/);
+  assert.ok(requests[3]!.some(message => message.content === 'inspect this job when it finishes'));
+  assert.ok(requests[3]!.every(message => message.content !== 'other work'));
+  const reconnected = await watch(f.server, owner);
+  try {
+    const frame = reconnected.frames[0];
+    assert.ok(frame?.type === 'snapshot');
+    assert.deepEqual(frame.snapshot.jobs, woke.jobs);
+  } finally { await reconnected.close(); }
+  await f.restart();
+  assert.equal((await f.snapshot(owner)).turn?.id, woke.turn!.id);
+  assert.equal(requests.length, 4);
+  assert.equal(await readFile(join(f.root, 'launches'), 'utf8'), 'launch\n');
+});
+
+for (const disposition of ['record', 'cancel job', 'cancel turn', 'shutdown'] as const) {
+  test(`agent-server: ${disposition} leaves a queryable job and no automatic follow-up`, async t => {
+    const hold = gate();
+    let requests = 0;
+    const provider: Provider = { name: 'test:job-terminal', async complete(messages, _tools, signal) {
+      ++requests;
+      const last = messages.at(-1)!;
+      if (last.role === 'tool') {
+        if (disposition === 'cancel turn') await hold.wait(signal);
+        return { content: 'job submitted' };
+      }
+      return startLatchedJob(disposition === 'record' ? 'record' : 'resume');
+    } };
+    const f = await fixture(t, { provider, allowShell: true, config: { ...defaults, approval: 'full-auto' } });
+    const id = await f.create(), turn = await f.start(id, 'start background work');
+    await until(() => requests, count => count === 2);
+    if (disposition !== 'cancel turn') await f.settled(id);
+    const job = (await f.snapshot(id)).jobs![0]!;
+    if (disposition === 'cancel turn') assert.equal((await f.request(`/sessions/${id}/turns/${turn.id}/cancel`, {})).status, 200);
+    if (disposition === 'cancel job') {
+      const other = await f.create();
+      assert.equal((await f.request(`/sessions/${other}/jobs/${job.job_id}/cancel`, {})).status, 409);
+      assert.equal((await f.request(`/sessions/${id}/jobs/${job.job_id}/cancel`, {})).status, 200);
+    }
+    if (disposition === 'shutdown') await f.restart();
+    await writeFile(join(f.root, 'release'), 'exit-data');
+    await until(() => f.snapshot(id), snapshot => snapshot.jobs?.[0]?.status === (disposition === 'record' ? 'failed' : 'cancelled'));
+    if (disposition !== 'shutdown') await f.restart();
+    const end = await f.snapshot(id);
+    assert.equal(end.jobs![0]!.job_id, job.job_id);
+    assert.equal(end.jobs![0]!.status, disposition === 'record' ? 'failed' : 'cancelled');
+    assert.equal(end.events.filter(event => event.type === 'turn.started').length, 1);
+    assert.equal(completionMessages(end).length, 0);
+    assert.equal(requests, 2);
+  });
+}

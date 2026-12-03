@@ -12,7 +12,7 @@ const policyHelp = {
   'workspace-write': '直接应用工作区补丁，运行命令前请你确认。',
 };
 const state = {
-  client: null, info: null, sessions: [], selectedId: null, events: [], turn: null, approvals: [], inputs: [],
+  client: null, info: null, sessions: [], selectedId: null, events: [], turn: null, approvals: [], inputs: [], jobs: [],
   delta: '', reasoningDelta: '', stream: null, generation: 0, connected: false,
   submitting: false, creating: false, cancelling: false, settingsBusy: false, pendingApprovals: new Set(),
   connection: 'connecting', notice: '',
@@ -149,13 +149,44 @@ function currentTurnEvents() {
   const start = state.events.findLastIndex(event => event.type === 'turn.started');
   return state.events.slice(Math.max(0, start));
 }
+const jobLabels = {
+  running: '运行中', succeeded: '成功', failed: '失败', timed_out: '超时', cancelled: '已取消', unknown: '结果未知',
+};
+function renderJobs() {
+  $('job-section').hidden = !state.jobs.length;
+  const rows = state.jobs.map(job => {
+    const row = node('li');
+    const status = [jobLabels[job.status] || job.status];
+    if (job.exit_code != null) status.push(`退出码 ${job.exit_code}`);
+    if (job.status === 'running' && job.on_exit === 'resume') status.push('结束时继续会话');
+    if (job.wake_pending) status.push('等待继续会话');
+    row.append(node('code', '', job.command), node('small', '', status.join(' · ')));
+    if (job.status === 'running' || job.wake_pending) {
+      const cancel = node('button', 'queue-button', job.wake_pending ? '取消续跑' : '停止命令');
+      cancel.type = 'button';
+      cancel.disabled = state.connection !== 'live';
+      cancel.addEventListener('click', async () => {
+        const generation = state.generation;
+        cancel.disabled = true;
+        try { await state.client.cancelJob(state.selectedId, job.job_id); }
+        catch (error) { if (generation === state.generation) showNotice(errorText(error)); }
+        finally { if (generation === state.generation) renderJobs(); }
+      });
+      row.append(cancel);
+    }
+    return row;
+  });
+  $('job-list').replaceChildren(...rows);
+}
 function renderInspector() {
+  renderJobs();
   const events = currentTurnEvents();
   const running = isRunning();
   const waiting = state.approvals.length > 0;
   const status = state.turn?.status;
   const statusInfo = waiting ? ['等待你的审批', '确认工具操作后，Agent 将继续执行。', '◇']
     : running ? ['正在执行', 'Agent 正在分析任务并调用工具。', '◌']
+    : state.jobs.some(job => job.status === 'running') ? ['后台命令运行中', '可在下方查看或停止命令。', '◌']
     : status === 'completed' ? ['执行完成', '本回合已完成，可以继续对话。', '✓']
     : status === 'cancelled' ? ['已停止', '本回合已取消，已有记录仍然保留。', '■']
     : status === 'failed' ? ['执行失败', '查看对话中的错误信息后再试。', '!']
@@ -168,7 +199,7 @@ function renderInspector() {
   text('tool-count', String(events.filter(e => e.type === 'tool.start').length));
   const timeline = [];
   for (const event of events) {
-    if (event.type === 'turn.started') timeline.push(['任务开始', 'turn.started']);
+    if (event.type === 'turn.started') timeline.push([event.trigger === 'job' ? '后台命令结束，继续会话' : '任务开始', 'turn.started']);
     if (event.type === 'model.start') timeline.push([`模型步骤 ${Number(event.step) + 1}`, 'model.start']);
     if (event.type === 'tool.start') timeline.push([event.name, 'tool.start']);
     if (event.type === 'hook.end') timeline.push([`Hook · ${event.event}`, [event.source, event.status, event.message].filter(Boolean).join(' · ')]);
@@ -251,7 +282,11 @@ function buildItems(streamedReply) {
       const message = event.message;
       if (!message) continue;
       if (message.hookFeedback) items.push({ type: 'notice', id: index, content: message.content });
-      else if (message.role === 'user') {
+      else if (message.role === 'user' && message.jobResult) {
+        const receipt = getTool(message.jobResult, '后台命令结果');
+        receipt.status = 'completed';
+        receipt.result = message.content.slice(message.content.indexOf('\n') + 1);
+      } else if (message.role === 'user') {
         if (message.steered || message.content !== submitted) {
           items.push({ type: 'message', id: index, role: 'user', content: message.content, steered: message.steered });
         }
@@ -452,6 +487,7 @@ function consumeFrame(frame, generation) {
     state.turn = frame.snapshot.turn;
     state.approvals = frame.snapshot.approvals;
     state.inputs = frame.snapshot.inputs ?? [];
+    state.jobs = frame.snapshot.jobs ?? [];
     state.delta = ''; state.reasoningDelta = '';
     mergeSession(frame.snapshot.session);
     render();
@@ -467,6 +503,9 @@ function consumeFrame(frame, generation) {
       void refreshSessions();
     }
     render();
+  } else if (frame.type === 'jobs') {
+    state.jobs = frame.jobs;
+    renderInspector();
   } else if (frame.type === 'event') {
     if (frame.event.type === 'model.delta') {
       if (frame.event.channel === 'reasoning') state.reasoningDelta += frame.event.text || '';
@@ -502,7 +541,7 @@ async function streamSession(id, generation, controller) {
         state.stream = null;
         const recovery = ++state.generation;
         state.selectedId = null; state.events = []; state.turn = null;
-        state.approvals = []; state.inputs = []; state.delta = ''; state.reasoningDelta = ''; state.submitting = false; state.cancelling = false;
+        state.approvals = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = ''; state.submitting = false; state.cancelling = false;
         state.pendingApprovals.clear();
         try { sessionStorage.removeItem(selectionKey); } catch { /* Optional preference. */ }
         showNotice('这个会话已不存在，或不属于当前工作区 / 模型。请选择其他会话，或新建会话。');
@@ -535,7 +574,7 @@ async function streamSession(id, generation, controller) {
 function disconnect(message) {
   state.stream?.abort(); ++state.generation;
   state.stream = null; state.connected = false;
-  state.turn = null; state.approvals = []; state.inputs = []; state.delta = ''; state.reasoningDelta = '';
+  state.turn = null; state.approvals = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = '';
   state.submitting = false; state.cancelling = false;
   state.pendingApprovals.clear();
   showNotice(message); setConnection('offline'); render();
@@ -545,7 +584,7 @@ async function selectSession(id) {
   state.stream?.abort();
   const generation = ++state.generation;
   state.selectedId = id;
-  state.events = []; state.turn = null; state.approvals = []; state.inputs = []; state.delta = ''; state.reasoningDelta = '';
+  state.events = []; state.turn = null; state.approvals = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = '';
   state.submitting = false; state.cancelling = false;
   state.pendingApprovals.clear();
   showNotice('');

@@ -41,6 +41,8 @@ npm run dev -- chat --server http://127.0.0.1:4317
 # 使用 --session SESSION_ID 加入已有会话
 ```
 
+使用支持工具调用的模型时，可以在 Web 或上述 CLI 会话中提交“后台运行 `npm test`，完成后继续分析失败原因”。模型调用 `shell` 时设置 `yield_ms` 和 `on_exit: "resume"`，服务负责保留进程、接收退出结果并续跑原会话。等待期间可以关闭页面，服务需保持运行。[后台命令与自动续轮](docs/10-agent-server.md#后台命令与自动续轮)
+
 模型、工具与会话由服务端管理，Web 和 CLI 通过同一套 HTTP + SSE 接口交互。VS Code 扩展和桌面端可在此基础上增加，目前尚未实现。协议、重连行为与源码入口见 [Agent Server 与多客户端](docs/10-agent-server.md)。
 
 ## 像 my-hermes 一样学习
@@ -203,7 +205,7 @@ web/                     聊天页面、工具轨迹、审批与连接状态
 
 ## 教学取舍
 
-本项目完整实现上述学习范围，并提供自己的本机 Agent Server 与 Web/CLI 客户端协议。Codex 上游更广泛的工程功能——原生 TUI、上游 app-server 协议兼容、OAuth 登录、OS 沙箱、远端 compaction、插件市场、远程 MCP、多 Agent、PTY 长任务——不在这个版本内。这里的 L4 是可检查的**整轮裁剪**，不是语义摘要；shell 是限时的一次性命令，不支持后台任务恢复。多文件补丁先做全量预检，但不提供跨文件崩溃事务。
+本项目完整实现上述学习范围，并提供自己的本机 Agent Server 与 Web/CLI 客户端协议。Codex 上游更广泛的工程功能——原生 TUI、上游 app-server 协议兼容、OAuth 登录、OS 沙箱、远端 compaction、插件市场、远程 MCP、多 Agent、PTY 长任务——不在这个版本内。L4 通过可检查的**整轮裁剪**控制上下文。Agent Server 支持有时限的非交互式后台命令和完成后自动续轮，直接 CLI 保留同步 shell。服务重启后可查历史状态。多文件补丁先做全量预检，但不提供跨文件崩溃事务。
 
 上游参考固定为 openai/codex 的提交 `5c3ff1dabf644169f4bd74b215719f381e4fdb3f`；本地 checkout 位置因人而异，文档中以 `$CODEX_REPO` 指代。具体源码路径、对应关系与差异见 [Codex 源码导读](docs/02-codex-reference.md)。
 

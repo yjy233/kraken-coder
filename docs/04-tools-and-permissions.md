@@ -19,7 +19,9 @@ Schema 校验器实现本项目需要的有限 JSON Schema 子集：object、str
 | search | read | 字面搜索，不执行正则；可用 `ignore_case` 忽略大小写；最多 80 条匹配，单条显示前 400 字符 |
 | project_instructions | read | 获取目标文件作用域的 AGENTS.md，也支持尚不存在的目标 |
 | apply_patch | write | 一次 1～32 文件、参数上限、唯一完整行匹配 |
-| shell | shell | POSIX `/bin/sh`，默认 30 秒，最多 120 秒，输出上限 16000 字符 |
+| shell | shell | POSIX `/bin/sh`。同步执行默认 30 秒，最多 120 秒。经 Agent Server 调用可设置 `yield_ms` 提前返回任务 ID |
+| wait_job | read | 用本会话的 `job_id` 获取后台命令的输出和状态。传上一次的 `cursor` 读取新增输出 |
+| cancel_job | state | 用本会话的 `job_id` 停止服务仍持有的后台命令 |
 | update_plan | state | 1～12 步，最多一个 in_progress |
 | read_skill | read | 读取已登记 Skill 的正文或技能目录内的文本资源，支持按行读取 |
 | mcp_list_tools / mcp_call_tool | shell | 配置了本地 stdio MCP 服务时提供，连接、发现和调用均走 shell 权限 |
@@ -27,6 +29,19 @@ Schema 校验器实现本项目需要的有限 JSON Schema 子集：object、str
 所有工具输出最终还有一层 20000 字符限制；超长结果转成带 `truncated` 的头尾预览。读取大文件时缩小行数，搜索结果只作为定位依据。文件与搜索有明确扫描上限，空结果不等于大仓库绝对不存在目标。
 
 `search` 的 `ignore_case` 是可省略的布尔参数，默认为 `false`。设为 `true` 后按不区分大小写的字面子串匹配，返回的路径、行号和文本预览仍保持原样。字符串、数字和 `null` 等非布尔值会被 schema 拒绝；目录范围、结果上限和空关键词错误行为不变。
+
+## 后台 shell 参数
+
+Web 与 `chat --server URL`、`exec --server URL` 连接同一个 Agent Server。给 `shell` 传入 `yield_ms` 或 `on_exit` 即使用后台模式，仍按原策略审批完整命令。省略这两个字段时，同步 shell 等待命令结束。直接运行的 CLI 提供同步 shell。
+
+| 后台参数 | 行为 |
+| --- | --- |
+| `yield_ms` | 首次工具调用最多等待多久。默认 1,000 毫秒，可设 0 至 300,000。命令已结束则直接返回结果，否则返回 `status: "running"` 和 `job_id` |
+| `timeout_ms` | 命令总运行时限，默认及上限为 3 小时。首次返回后继续计时 |
+| `on_exit` | 默认 `"record"`，保存结果供查询。`"resume"` 在已经返回运行中句柄后，将命令的成功、失败或超时送回原会话 |
+| `wait_job.wait_ms` | 默认 30,000 毫秒，上限 300,000。设为 0 可立即查询。等待到期时仍能返回运行中状态 |
+
+后台输出合并 stdout 和 stderr，内存保留最近 16,000 个字符。返回值中的 `cursor` 表示已产生的输出位置，`truncated` 表示较早的输出有省略。例子和取消行为见 [后台命令与自动续轮](10-agent-server.md#后台命令与自动续轮)。
 
 ## 策略和 shell 开关
 

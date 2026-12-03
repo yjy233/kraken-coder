@@ -11,6 +11,7 @@ import { resolveContextBudget } from '../context/budget.js';
 import { errorText } from '../core/validation.js';
 import type { Event, Message, Provider } from '../core/types.js';
 import { Workspace } from '../tools/workspace.js';
+import { ShellJobs, type JobResult } from '../tools/jobs.js';
 import { extensionInventory } from '../extensions/inventory.js';
 import type { ApprovalDecision, Approve } from '../tools/registry.js';
 import { listSessions, readSession, SessionStore, sessionId, sessionProvidersMatch, type RecordLine } from '../session/store.js';
@@ -40,6 +41,7 @@ class HttpError extends Error {
 interface ApprovalWaiter { approval: PendingApproval; settle(decision: ApprovalDecision): void }
 interface LiveSession {
   turn: TurnState;
+  wakingForJob?: string;
   controller: AbortController;
   approvals: Map<string, ApprovalWaiter>;
   inputs: PendingInput[];
@@ -59,6 +61,8 @@ function visible(event: Event): Event | undefined {
   return { type: 'message', message: { role: m.role, content: m.content,
     ...(m.role === 'user' && m.steered ? { steered: true } : {}),
     ...(m.role === 'user' && m.hookFeedback ? { hookFeedback: true } : {}),
+    ...(m.jobStarted ? { jobStarted: m.jobStarted } : {}),
+    ...(m.jobResult ? { jobResult: m.jobResult } : {}),
     ...(m.role === 'assistant' && m.reasoningContent?.trim() ? { reasoningContent: m.reasoningContent } : {}),
     ...(m.toolCalls ? { toolCalls: m.toolCalls } : {}), ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}) } };
 }
@@ -71,7 +75,8 @@ function previousTurn(records: RecordLine[]): TurnState | null {
   const start = records.findLastIndex(r => r.event.type === 'turn.started');
   if (start < 0) return null;
   const end = records.slice(start).findLast(r => ['turn.completed', 'turn.cancelled', 'turn.failed'].includes(r.event.type));
-  return { id: `previous-${records[start]!.seq}`, status: end ? end.event.type.slice(5) as TurnState['status'] : 'failed',
+  const turnId = records[start]!.event.turnId;
+  return { id: typeof turnId === 'string' ? turnId : `previous-${records[start]!.seq}`, status: end ? end.event.type.slice(5) as TurnState['status'] : 'failed',
     ...(!end ? { error: '上次运行已中断；未完成工具的结果未知。发送新消息时由会话恢复处理。' } : typeof end.event.error === 'string' ? { error: end.event.error } : {}) };
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
@@ -146,6 +151,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
   };
   const live = new Map<string, LiveSession>();
   const listeners = new Map<string, Set<ServerResponse>>();
+  const pausedJobWakes = new Set<string>();
   let active: string | undefined, stopping = false, origin = '';
   const webRoot = options.webRoot ?? fileURLToPath(new URL('../../web/', import.meta.url));
   const assets: Record<string, [string, string]> = {
@@ -179,7 +185,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
   }
   const snapshot = (id: string): SessionSnapshot => {
     const records = recordsFor(id), state = live.get(id);
-    return { session: summary(id, records), events: records.flatMap(r => { const event = visible(r.event); return event ? [event] : []; }), turn: state?.turn ?? previousTurn(records), approvals: pending(state), inputs: state?.inputs ?? [] };
+    return { session: summary(id, records), events: records.flatMap(r => { const event = visible(r.event); return event ? [event] : []; }), turn: state?.turn ?? previousTurn(records), approvals: pending(state), inputs: state?.inputs ?? [], jobs: jobs.list(id) };
   };
   const frame = (res: ServerResponse, value: ServerFrame): void => {
     // A slow/abandoned consumer must not buffer unbounded tool output or block a turn.
@@ -188,6 +194,10 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     res.write(`data: ${JSON.stringify(value)}\n\n`);
   };
   const publish = (id: string, value: ServerFrame): void => { for (const res of listeners.get(id) ?? []) frame(res, value); };
+  const jobs: ShellJobs = new ShellJobs(workspace, home, id => {
+    if (listeners.has(id)) publish(id, { type: 'jobs', sessionId: id, jobs: jobs.list(id) });
+    drainJobWakes();
+  });
   const publishState = (id: string, state: LiveSession): void => publish(id, { type: 'state', sessionId: id, turn: state.turn, approvals: pending(state), inputs: state.inputs });
   const requestApproval = (id: string, state: LiveSession): Approve => (request, signal) => new Promise<ApprovalDecision>((resolveApproval, reject) => {
     signal.throwIfAborted();
@@ -203,11 +213,13 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     signal.addEventListener('abort', abort, { once: true });
     publishState(id, state);
   });
-  const start = (id: string, message: string): TurnState => {
+  const start = (id: string, message: string | JobResult): TurnState => {
     if (active) return fail(409, 'turn_busy', 'A turn is already running in this workspace');
     const previous = live.get(id);
+    if (typeof message === 'string') pausedJobWakes.delete(id);
     const state: LiveSession = {
       turn: { id: randomUUID(), status: 'running' }, controller: new AbortController(), approvals: new Map(),
+      wakingForJob: typeof message === 'string' ? undefined : message.job_id,
       inputs: previous?.inputs ?? [], followUpsPaused: previous?.followUpsPaused ?? false,
     };
     active = id; live.set(id, state); publishState(id, state);
@@ -223,7 +235,12 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     // Do not await the turn in the HTTP handler: client disconnection never owns its lifetime.
     state.done = (async () => {
       try {
-        await runTurn({ config: { ...config }, workspace, home, session: id, allowShell: options.allowShell, provider: providerOverride, emit, approve: requestApproval(id, state), takeSteering }, message, state.controller.signal);
+        await runTurn({
+          config: { ...config }, workspace, home, session: id, turnId: state.turn.id,
+          allowShell: options.allowShell, provider: providerOverride, emit, approve: requestApproval(id, state), takeSteering,
+          jobTools: jobs.perSession(id, state.turn.id), takeJobResults: () => jobs.pending(id),
+          publishJob: jobId => jobs.publish(id, jobId), acknowledgeJob: jobId => jobs.acknowledge(id, jobId),
+        }, message, state.controller.signal);
         state.turn = { ...state.turn, status: 'completed' };
       } catch (error) {
         const cancelled = state.controller.signal.aborted || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name));
@@ -231,12 +248,14 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
       } finally {
         const steerWaiting = state.inputs.some(item => item.kind === 'steer' && item.turnId === state.turn.id);
         if (state.turn.status !== 'completed' || steerWaiting) {
+          pausedJobWakes.add(id);
           state.followUpsPaused = state.inputs.some(item => item.kind === 'follow_up');
         }
         for (const waiter of state.approvals.values()) waiter.settle(false);
         active = undefined;
         publishState(id, state);
         if (!stopping && !state.followUpsPaused) startFollowUp(id, state);
+        drainJobWakes();
       }
     })();
     return state.turn;
@@ -248,6 +267,20 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     state.followUpsPaused = false;
     return start(id, next!.message);
   };
+  // A workspace has one active turn. Completion can arrive while a different
+  // session is busy, or just after its owner's last in-turn input check.
+  function drainJobWakes(): void {
+    if (stopping || active) return;
+    for (const id of jobs.sessionsWithPending()) {
+      if (pausedJobWakes.has(id) || live.get(id)?.followUpsPaused) continue;
+      try { recordsFor(id); }
+      catch { continue; } // A different selected provider can hide this session.
+      const result = jobs.pending(id)[0];
+      if (!result) continue;
+      start(id, result);
+      return;
+    }
+  }
   const server = createServer((req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
@@ -304,6 +337,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
         config = next;
         providerOverride = undefined;
         providerName = createProvider(config, () => {}).name;
+        drainJobWakes();
         json(res, 200, await modelSelection()); return;
       }
       if (path === '/api/v1/settings') {
@@ -408,7 +442,20 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
         fields(await body(req), []);
         const state = live.get(id);
         if (!state || state.turn.id !== cancellation[1] || state.turn.status !== 'running') return fail(409, 'stale_turn', 'Turn is no longer running');
-        state.controller.abort(new Error('Cancelled by client')); json(res, 200, { ok: true }); return;
+        pausedJobWakes.add(id);
+        state.controller.abort(new Error('Cancelled by client'));
+        if (state.wakingForJob) jobs.acknowledge(id, state.wakingForJob);
+        jobs.cancelTurn(id, state.turn.id);
+        json(res, 200, { ok: true }); return;
+      }
+      const jobCancel = /^jobs\/([^/]+)\/cancel$/.exec(tail ?? '');
+      if (req.method === 'POST' && jobCancel) {
+        fields(await body(req), []);
+        if (active === id && live.get(id)?.wakingForJob === jobCancel[1]) {
+          fail(409, 'wake_started', '后续回合已启动，可停止当前回合。');
+        }
+        if (!jobs.cancel(id, jobCancel[1]!)) fail(409, 'stale_job', '任务已结束或不存在。');
+        json(res, 200, { ok: true }); return;
       }
       const approval = /^approvals\/([^/]+)$/.exec(tail ?? '');
       if (req.method === 'POST' && approval) {
@@ -442,6 +489,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     return closing ??= (async () => {
       stopping = true;
       for (const state of live.values()) if (state.turn.status === 'running') state.controller.abort(new Error('Server is shutting down'));
+      await jobs.close();
       await Promise.all([...live.values()].map(state => state.done));
       for (const clients of listeners.values()) for (const res of clients) res.end();
       await new Promise<void>((resolveClosed, reject) => { server.close(error => error ? reject(error) : resolveClosed()); server.closeAllConnections(); });

@@ -31,7 +31,7 @@ export const runLoop: Algorithms['runLoop'] = async (messages, runtime) => {
   const history = messages.slice();
   validateHistory(history);
   const usedIds = new Set(history.flatMap(m => (m.toolCalls ?? []).map(c => c.id)));
-  const appendSteering = async () => {
+  const appendPending = async () => {
     const inputs = runtime.takeSteering?.() ?? [];
     for (const content of inputs) {
       const message: Message = runtime.prepareSteering ? await runtime.prepareSteering(content) : { role: 'user', content };
@@ -39,11 +39,16 @@ export const runLoop: Algorithms['runLoop'] = async (messages, runtime) => {
       runtime.checkpoint(message);
       history.push(message);
     }
-    return inputs.length > 0;
+    const jobs = runtime.takeJobMessages?.() ?? [];
+    for (const job of jobs) {
+      runtime.checkpoint(job);
+      history.push(job);
+    }
+    return inputs.length > 0 || jobs.length > 0;
   };
   for (let step = 0; step < runtime.maxSteps; step++) {
     runtime.signal.throwIfAborted();
-    if (step === 0) await appendSteering();
+    if (step === 0) await appendPending();
     runtime.emit({ type: 'model.start', step });
     const response = await runtime.provider.complete(await runtime.context(history), runtime.tools, runtime.signal);
     runtime.signal.throwIfAborted();
@@ -65,8 +70,8 @@ export const runLoop: Algorithms['runLoop'] = async (messages, runtime) => {
     }
     // Insert user input only after all tool results, including after a text-only reply.
     runtime.signal.throwIfAborted();
-    const steered = step + 1 < runtime.maxSteps && await appendSteering();
-    if (calls.length === 0 && !steered) {
+    const pending = step + 1 < runtime.maxSteps && await appendPending();
+    if (calls.length === 0 && !pending) {
       const feedback = await runtime.beforeFinish?.(assistant.content);
       if (feedback) {
         const message: Message = { role: 'user', steered: true, hookFeedback: true, content: feedback };
@@ -74,7 +79,7 @@ export const runLoop: Algorithms['runLoop'] = async (messages, runtime) => {
         history.push(message);
       }
       // A stop hook may have waited for approval while the user steered the task.
-      const afterHook = runtime.beforeFinish && step + 1 < runtime.maxSteps && await appendSteering();
+      const afterHook = runtime.beforeFinish && step + 1 < runtime.maxSteps && await appendPending();
       if (!feedback && !afterHook) return assistant.content;
     }
   }

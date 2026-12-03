@@ -57,7 +57,7 @@ export async function runRemoteTurn(options: {
       reconcile(frame.snapshot.turn, pending);
     } else if (frame.type === 'state') {
       pending = frame.approvals; reconcile(frame.turn, pending);
-    } else {
+    } else if (frame.type === 'event') {
       if (frame.turnId === expected) emit(frame.event);
       else if (!expected) earlyEvents.set(frame.turnId, [...(earlyEvents.get(frame.turnId) ?? []), frame.event]);
       if (frame.event.type === 'turn.completed') answers.set(frame.turnId, String(frame.event.answer ?? ''));

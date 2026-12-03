@@ -40,6 +40,23 @@ npm run dev -- exec --server http://127.0.0.1:4317 --message '/files' --json
 
 模型由服务启动配置提供初值，Web 输入框下方的模型选择器可以为后续回合切换平台和模型。算法模式、shell 开关和工作区由服务启动配置决定。审批策略可通过设置接口更改。普通 `chat/exec` 不加 `--server` 时直接调用本地核心。
 
+## 后台命令与自动续轮
+
+在已启用 shell 的服务上，用支持工具调用的模型打开 Web 或连接服务的 CLI。比如要求“运行 `npm test`，先告诉我测试已经开始，等测试结束后继续分析失败原因”。模型可向 `shell` 提交以下参数。
+
+```json
+{"command":"npm test","yield_ms":1000,"timeout_ms":1800000,"on_exit":"resume"}
+```
+
+如果测试在第一秒内退出，模型当场收到输出和退出状态。如果仍在执行，工具会先返回 `job_id`、`origin_turn_id`、`status: "running"` 和当前输出。模型可以先答复，测试进程在服务端继续运行。没有人打开会话时，服务也能接收退出事件。
+
+- **原会话正在运行**。模型完成手头的一组工具调用后，在下一次模型请求中收到退出状态、退出码和有限输出。这些是工具观察，审批仍根据用户指令判断。
+- **原会话已经结束**。工作区空闲时，服务带着命令结果为同一会话启动新回合。如果另一个会话正在执行，结果等待当前回合结束。用户不需要再发一句“继续”。显式取消或回合失败会暂停该会话的自动续轮。
+- **只需要留档**。设置 `on_exit: "record"` 或省略 `on_exit`。随后可让模型调用 `wait_job`，传入 `job_id`、上次的 `cursor` 及 `wait_ms: 0` 查询进度。任务正常退出、非零退出、超时、取消分别显示为 `succeeded`、`failed`、`timed_out`、`cancelled`。
+- **停止命令**。模型可调用 `cancel_job`，Web 任务列表可停止运行中的命令。客户端按任务 ID 发送取消请求时，若命令已退出、续轮仍待投递，则会撤销这次投递。取消当前回合会终止该回合启动且仍在运行的后台命令。取消后的命令不会触发自动续轮。
+
+任务结果只投递给所属会话。原会话已通过 `wait_job` 接收过终态时，服务会记下这次交付。查看任务状态不会产生一次模型请求。命令的运行时间由 `timeout_ms` 控制，可跨过原回合结束时刻。直接运行的 CLI 只支持同步 shell，`exec --server` 返回的是它提交的那一轮的结果，后续自动回合可在同一会话查看。[工具参数](04-tools-and-permissions.md#后台-shell-参数) · [进程持有与结果保存](../src/tools/jobs.ts) · [回合调度](../src/server/server.ts)
+
 ## 源码边界
 
 ```mermaid
@@ -62,16 +79,18 @@ flowchart LR
 | [`src/client/remote-turn.ts`](../src/client/remote-turn.ts) | CLI 回合等待、终端审批、取消请求 |
 | [`src/server/protocol.ts`](../src/server/protocol.ts) | 跨客户端的数据类型与协议版本 |
 | [`src/server/server.ts`](../src/server/server.ts) | 执行中的回合、审批 Promise、事件订阅与本机 HTTP 服务 |
+| [`src/tools/jobs.ts`](../src/tools/jobs.ts) | 按会话持有后台命令、输出游标、完成快照和待投递结果 |
 | [`src/core/agent.ts`](../src/core/agent.ts) | 指令、上下文、模型/工具循环、会话日志与回合超时 |
 
 客户端把审批 ID、是否批准和可选的记忆选择交回服务端。服务端核对该待审操作后继续工具调用，Web 和 CLI 共用同一份执行策略。
 
 ## 命令、状态与事件
 
-三个 ID 分别解决不同问题：
+客户端按以下 ID 定位操作对象。
 
 - `session.id`：定位长期会话及 JSONL 历史，绑定工作区与 Provider 身份。
-- `turn.id`：定位一次正在运行的用户任务，用于取消和状态跟踪。
+- `turn.id` 定位一次用户提交或后台结果触发的回合。
+- `job_id` 定位一个后台 shell 命令，`origin_turn_id` 指向当时启动它的回合。
 - `approval.id`：定位一次具体操作的审批，附带所属 `turnId`；不是对某类工具的永久授权。
 
 本机客户端可直接请求 `/api/v1` 下的接口，例如 `curl http://127.0.0.1:4317/api/v1/info`。修改请求使用 `Content-Type: application/json`。下表省略 `/api/v1` 前缀。
@@ -87,10 +106,11 @@ flowchart LR
 | `POST /settings` | 可单独提交 `approval`，也可提交两个时限字段、`contextWindowTokens` 和 `contextCompactRatio` | 保存到环境文件，从下一轮生效 |
 | `GET /sessions` | — | `{ sessions }`，当前工作区与 Provider 匹配的会话 |
 | `POST /sessions` | `{}` | `{ session }`，创建并持久化一个空会话 |
-| `GET /sessions/:id` | — | `SessionSnapshot`：会话、可见事件、回合状态、待审批项 |
+| `GET /sessions/:id` | — | `SessionSnapshot`：会话、可见事件、回合状态、待审批项、待发消息与后台命令列表 `jobs` |
 | `GET /sessions/:id/events` | — | SSE：先发送完整快照，随后发送事件与状态变化 |
 | `POST /sessions/:id/turns` | `{ "message": "..." }` | HTTP 202 与 `{ turn }`，后台开始执行 |
 | `POST /sessions/:id/turns/:turnId/cancel` | `{}` | 请求取消，最终状态通过事件流确认 |
+| `POST /sessions/:id/jobs/:jobId/cancel` | `{}` | 停止本会话的运行中命令，或撤销尚待投递的退出结果。已处理或不存在返回 `409` |
 | `POST /sessions/:id/inputs` | `{ turnId, kind: "steer" \| "follow_up", message }` | 将消息加入当前回合的待发队列 |
 | `POST /sessions/:id/inputs/:inputId/remove` | `{}` | 移除还未送达的消息 |
 | `POST /sessions/:id/inputs/resume` | `{}` | 空闲时启动第一条暂停的 follow-up |
@@ -98,7 +118,7 @@ flowchart LR
 
 `202` 只表示接受了任务，不能当作完成。回合状态为 `running`、`completed`、`cancelled` 或 `failed`。拒绝某个工具审批会作为工具结果反馈给模型；它不必然使整个回合失败。
 
-服务一次只运行一个回合，覆盖它管理的所有会话。冲突提交返回 `409`，避免多个客户端通过同一服务同时修改工作区。重复审批、已经取消的审批以及已结束回合的取消请求也会返回 `409`；客户端应刷新状态，而不是继续操作旧卡片。
+同一服务一次只运行一个模型回合，冲突提交返回 `409`。已交还句柄的后台命令可以与后续模型回合同时运行。重复审批、已经取消的审批以及已结束回合的取消请求也会返回 `409`；客户端应刷新状态，而不是继续操作旧卡片。
 
 ```mermaid
 sequenceDiagram
@@ -120,7 +140,7 @@ sequenceDiagram
     S-->>C: state：回合终态
 ```
 
-SSE 的 `data:` 是 `ServerFrame` JSON，分为三类：`snapshot` 替换客户端完整视图，`event` 追加一条可见运行事件，`state` 更新回合、待审批和待发消息列表。`event` 帧携带 `sessionId` 和 `turnId`；即使任务完成先于提交请求的 HTTP 确认、另一个客户端又启动了后续回合，CLI 仍能按回合 ID 取回自己的结果。工具调用与结果继续使用核心的 `toolCalls[].id` / `toolCallId` 配对。
+SSE 的 `data:` 是 `ServerFrame` JSON。`snapshot` 替换客户端完整视图，`event` 追加一条可见运行事件，`state` 更新回合、待审批和待发消息列表，`jobs` 更新该会话的后台命令列表。`event` 帧携带 `sessionId` 和 `turnId`；即使任务完成先于提交请求的 HTTP 确认、另一个客户端又启动了后续回合，CLI 仍能按回合 ID 取回自己的结果。工具调用与结果继续使用核心的 `toolCalls[].id` / `toolCallId` 配对。
 
 待审批界面以快照或 `state.approvals` 为准，不能把历史 `approval.request` 重新显示成可操作卡片。连接同一服务的本机客户端都可回复，第一次有效回复结束等待，其他客户端的旧回复会被拒绝。
 
@@ -142,7 +162,7 @@ Web 可随时查看并处理运行中的会话；当前 CLI 适配器在提交�
 
 模型接口返回非空 `reasoning_content` 时，页面会在对应的回答或工具调用前显示可折叠的“模型思考”。这是供应商返回的思考文本，不代表完整内部推理；没有返回该字段时，不生成思考卡片。流式思考默认展开，可在生成期间折叠；完整消息到达后接替临时块，保留展开选择，避免重复显示。历史内容随会话快照恢复，展开状态在当前页面切换会话后重置。页面按动画帧合并增量渲染。
 
-停止服务器会取消它管理的活动回合并释放审批等待。重新启动后可以读取会话历史，但不会恢复原进程中的 Promise、审批 ID 或继续执行旧任务。没有终态的旧回合显示为中断；发送新任务时，已有 `replay` 逻辑仍将缺失工具结果处理为未知，不自动重跑副作用。
+正常停止服务会取消它持有的后台进程和活动回合，并释放审批等待。后台命令的快照按工作区及会话保存在 `<home>/shell-jobs/`。重启后可以读取已保存的终态和输出。如果服务异常退出，仍显示运行中的旧快照会被读作 `unknown`，需要先核实实际结果。重启时不会按旧 PID 接管进程、重跑命令或补发原服务的自动续轮。重新启动后可以读取会话历史，但不会恢复原进程中的 Promise、审批 ID 或继续执行旧任务。没有终态的旧回合显示为中断；发送新任务时，已有 `replay` 逻辑仍将缺失工具结果处理为未知，不自动重跑副作用。
 
 ## 本机服务的边界
 

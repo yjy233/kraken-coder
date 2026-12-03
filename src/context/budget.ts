@@ -35,13 +35,17 @@ function shorten(text: string, limit: number): string {
 
 /** Shorten known text fields and keep instructions, exit status, paths and call IDs. */
 function compactTool(message: Message, name: string | undefined, limit: number): Message {
-  if (name !== 'shell' && name !== 'read_file' && name !== 'search') return message;
+  const hostResult = message.role === 'user' && !!message.jobResult;
+  if (!hostResult && name !== 'shell' && name !== 'wait_job' && name !== 'read_file' && name !== 'search') return message;
   try {
-    const value = JSON.parse(message.content);
-    const result = value?.result;
+    // Host observations carry a source label followed by a structured job result.
+    const prefix = hostResult ? message.content.slice(0, message.content.indexOf('\n') + 1) : '';
+    const value = JSON.parse(message.content.slice(prefix.length));
+    const result = hostResult ? value : value?.result;
     if (!result || typeof result !== 'object' || Array.isArray(result)) return message;
     let changed = false;
-    const keys = name === 'shell' ? ['stdout', 'stderr', 'text'] : name === 'read_file' ? ['content', 'text'] : ['text'];
+    const keys = (hostResult || name === 'wait_job' || (name === 'shell' && result.job_id)) ? ['output']
+      : name === 'shell' ? ['stdout', 'stderr', 'text'] : name === 'read_file' ? ['content', 'text'] : ['text'];
     for (const key of keys) {
       if (typeof result[key] !== 'string') continue;
       const clipped = shorten(result[key], limit);
@@ -54,7 +58,7 @@ function compactTool(message: Message, name: string | undefined, limit: number):
       result.truncated = true;
       changed = true;
     }
-    return changed ? { ...message, content: JSON.stringify({ ...value, compacted: true }) } : message;
+    return changed ? { ...message, content: prefix + JSON.stringify({ ...value, compacted: true }) } : message;
   } catch {
     return message;
   }
@@ -76,7 +80,7 @@ export function fitModelContext(messages: Message[], budget: ContextBudget, sche
   const compacted = new Set<number>();
   for (const limit of [1600, 256]) {
     for (const [index, message] of current.entries()) {
-      if (message.role !== 'tool') continue;
+      if (message.role !== 'tool' && !message.jobResult) continue;
       const next = compactTool(message, names.get(message.toolCallId ?? ''), limit);
       if (next === message || size([next]) >= size([message])) continue;
       current[index] = next;
