@@ -24,6 +24,24 @@ npm run verify
 
 临时项目会保留，便于查看修改和日志；验收与自动化测试产生的临时文件会清理。Demo 使用确定性脚本，**不是语言模型**；`demo/check` 不读取线上配置、不调用在线模型。`demo` 仅在它刚创建的项目内运行固定命令，自动启用 shell 与 `full-auto`。
 
+## 独立桌面客户端
+
+Kraken Desktop 使用 Electron 自带的 Chromium、React 和 Node.js。打开本地目录后即可工作，无需启动 HTTP 服务。首次运行使用离线 Demo，默认写入前询问、关闭 shell。
+
+在仓库根目录执行以下命令。开发和打包需要 Node.js 24+，首次安装会下载 Electron。
+
+```bash
+npm ci
+npm --prefix desktop ci
+npm run desktop
+# 在 macOS 上生成 Apple Silicon 本地应用
+npm run desktop:package
+```
+
+双击 `desktop/release/Kraken Desktop-darwin-arm64/Kraken Desktop.app` 即可独立运行。打包脚本仅做本地临时签名，尚未通过 Apple 公证。项目测试所需的 Git、Node.js 等工具仍由本机提供。
+
+选择「打开项目」后发送 **`/agents`**，可看到两个子 Agent 并行列文件、搜索 TODO，并唤醒同一个搜索 Agent 补查 FIXME。点开任务树可逐轮查看工具和结果，消息箱显示投递和回执。项目设置可切换 Compatible 或 Responses 模型，桌面不自动导入项目的 `.env`。详见[桌面架构和验收](docs/13-desktop-architecture.md)与[子 Agent 运行时](docs/14-agent-runtime.md)。
+
 ## Web 界面与 Agent Server
 
 配置好 `.env` 后，在项目根目录运行：
@@ -43,7 +61,7 @@ npm run dev -- chat --server http://127.0.0.1:4317
 
 使用支持工具调用的模型时，可以在 Web 或上述 CLI 会话中提交“后台运行 `npm test`，完成后继续分析失败原因”。模型调用 `shell` 时设置 `yield_ms` 和 `on_exit: "resume"`，服务负责保留进程、接收退出结果并续跑原会话。等待期间可以关闭页面，服务需保持运行。[后台命令与自动续轮](docs/10-agent-server.md#后台命令与自动续轮)
 
-模型、工具与会话由服务端管理，Web 和 CLI 通过同一套 HTTP + SSE 接口交互。VS Code 扩展和桌面端可在此基础上增加，目前尚未实现。协议、重连行为与源码入口见 [Agent Server 与多客户端](docs/10-agent-server.md)。
+模型、工具与会话由服务端管理，Web 和 `CLI --server` 通过同一套 HTTP + SSE 接口交互。协议、重连行为与源码入口见 [Agent Server 与多客户端](docs/10-agent-server.md)。
 
 ## 像 my-hermes 一样学习
 
@@ -69,7 +87,11 @@ npm run dev -- chat --server http://127.0.0.1:4317
 flowchart TD
     Web[Web 页面] --> Server[agent-server / HTTP + SSE]
     Remote[CLI --server] --> Server
-    Server --> Agent[Agent 回合管理]
+    Desktop[Kraken Desktop] -->|私有 IPC| Worker[项目进程]
+    Worker --> Service[AgentService]
+    Server --> Service
+    Service --> Agent[Agent 回合管理]
+    Agent --> Tree[AgentRuntime · 子任务和消息箱]
     CLI[CLI 直接模式 / exec / chat] --> Agent
     Agent --> Instructions[AGENTS.md + Skill 元数据]
     Agent --> Loop[L1 模型工具循环]
@@ -205,7 +227,7 @@ web/                     聊天页面、工具轨迹、审批与连接状态
 
 ## 教学取舍
 
-本项目完整实现上述学习范围，并提供自己的本机 Agent Server 与 Web/CLI 客户端协议。Codex 上游更广泛的工程功能——原生 TUI、上游 app-server 协议兼容、OAuth 登录、OS 沙箱、远端 compaction、插件市场、远程 MCP、多 Agent、PTY 长任务——不在这个版本内。L4 通过可检查的**整轮裁剪**控制上下文。Agent Server 支持有时限的非交互式后台命令和完成后自动续轮，直接 CLI 保留同步 shell。服务重启后可查历史状态。多文件补丁先做全量预检，但不提供跨文件崩溃事务。
+本项目完整实现上述学习范围，并提供自己的本机 Agent Server 与 桌面、Web 和 CLI 客户端。Codex 上游更广泛的工程功能——原生 TUI、上游 app-server 协议兼容、OAuth 登录、OS 沙箱、远端 compaction、插件市场、远程 MCP、PTY 长任务——不在这个版本内。L4 通过可检查的**整轮裁剪**控制上下文。Agent Server 支持有时限的非交互式后台命令和完成后自动续轮，直接 CLI 保留同步 shell。服务重启后可查历史状态。多文件补丁先做全量预检，但不提供跨文件崩溃事务。
 
 上游参考固定为 openai/codex 的提交 `5c3ff1dabf644169f4bd74b215719f381e4fdb3f`；本地 checkout 位置因人而异，文档中以 `$CODEX_REPO` 指代。具体源码路径、对应关系与差异见 [Codex 源码导读](docs/02-codex-reference.md)。
 

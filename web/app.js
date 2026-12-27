@@ -1,4 +1,5 @@
 import { AgentClient } from '/client.js';
+import { projectAgents, visibleItem, busyAgent, agentLabels } from '/agents.js';
 
 const $ = id => document.getElementById(id);
 const selectionKey = 'kraken.server.session';
@@ -24,7 +25,7 @@ const onlineSuggestions = suggestionButtons.map(button => [
 const demoSuggestions = [
   ['/files', '查看项目文件', '运行 list_files 工具'],
   ['/read README.md', '阅读项目说明', '运行 read_file 工具'],
-  ['/search TODO', '搜索待办事项', '运行 search 工具'],
+  ['/agents', '子 Agent 协作', '并行列出文件、搜索待办事项'],
 ];
 // Clean up credentials from bookmarks and tabs used by earlier versions.
 if (location.hash.startsWith('#token=')) history.replaceState(null, '', location.pathname + location.search);
@@ -78,7 +79,7 @@ function configure(info) {
     button.querySelector('strong').textContent = prompts[i][1];
     button.querySelector('.suggestion-detail').textContent = prompts[i][2];
   });
-  if (info.provider === 'demo') text('composer-caption', '离线 Demo 可用 /files、/read 或 /search。');
+  if (info.provider === 'demo') text('composer-caption', '离线 Demo 可用 /agents、/files、/read 或 /search。');
   $('composer-caption').hidden = info.provider !== 'demo';
 }
 function renderSessions() {
@@ -143,6 +144,7 @@ function renderControls() {
   $('composer-permission').disabled = $('open-settings').disabled;
   $('open-extensions').disabled = !state.connected;
   $('open-model-picker').disabled = !state.connected || state.submitting || state.creating;
+  syncAgentControls();
   $('message-input').placeholder = running ? '补充要求，或排到下一轮…' : '发消息，或描述一个编程任务…';
 }
 function currentTurnEvents() {
@@ -178,8 +180,143 @@ function renderJobs() {
   });
   $('job-list').replaceChildren(...rows);
 }
+let agentView = projectAgents([], null), renderedAgents, agentGeneration, agentTarget;
+const drafts = new Map(), pendingAgents = new Set();
+const mailKinds = { task: '任务', message: '消息', result: '结果', error: '错误', cancelled: '已停止' };
+const draftKey = id => JSON.stringify([state.selectedId, id]);
+function agentSummary(activity) {
+  const label = activity.ids.size ? `查看 ${activity.ids.size} 个子 Agent` : '查看子 Agent';
+  return label + (activity.count ? ` · ${activity.count} 条消息` : '') + '  ›';
+}
+function renderAgents() {
+  const { agents, roots, mail, path } = agentView;
+  const list = $('agent-list');
+  if (agentGeneration !== state.generation) {
+    agentGeneration = state.generation;
+    agentTarget = null;
+    $('agent-dialog').close();
+    $('agent-input').value = '';
+    $('agent-mailbox').open = false;
+    list.replaceChildren();
+  } else if (renderedAgents?.lastEvent === agentView.lastEvent && renderedAgents?.live === agentView.live) {
+    return; // Keep focus and scroll in place during unrelated model and job events.
+  }
+  renderedAgents = agentView;
+  $('agent-section').hidden = !agents.size && !mail.size;
+  const opened = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.id));
+  function branch({ current: agent, tasks, children }) {
+    const group = node('div', 'agent-branch');
+    const item = node('details', 'agent-item');
+    item.dataset.id = agent.id;
+    item.open = opened.has(agent.id);
+    const title = node('summary');
+    title.append(node('strong', '', agent.name), node('span', 'tool-status ' + agent.status, agentLabels[agent.status]));
+    item.append(title, node('small', '', agent.path + ' · ' + (agent.role === 'worker' ? '执行' : '只读探索')));
+    for (const task of tasks.values()) {
+      const detail = node('div', 'agent-task');
+      detail.append(node('p', '', task.task));
+      for (const tool of task.tools.values()) detail.append(node('code', '', tool.name + ' · ' + agentLabels[tool.status]));
+      if (task.result) detail.append(node('p', 'agent-result', task.result));
+      item.append(detail);
+    }
+    const actions = node('div', 'agent-actions');
+    if ((agentView.live && agent.status !== 'closed') || drafts.has(draftKey(agent.id))) {
+      const contact = node('button', '', agentView.live && agent.status !== 'closed' ? '联系' : '查看草稿');
+      contact.type = 'button';
+      contact.addEventListener('click', () => {
+        agentTarget = { id: agent.id, turnId: state.turn?.id, key: draftKey(agent.id) };
+        text('agent-title', '联系 ' + agent.path);
+        $('agent-input').value = drafts.get(agentTarget.key)?.value ?? '';
+        $('agent-error').hidden = true;
+        $('agent-dialog').showModal();
+        syncAgentControls();
+      });
+      actions.append(contact);
+    }
+    if (busyAgent(agent)) {
+      const stop = node('button', 'agent-stop', '停止');
+      stop.type = 'button';
+      stop.dataset.id = agent.id;
+      stop.addEventListener('click', () => void actOnAgent({ id: agent.id, turnId: state.turn?.id, key: draftKey(agent.id) }, 'interrupt'));
+      actions.append(stop);
+    }
+    if (actions.childElementCount) item.append(actions);
+    group.append(item, ...children.map(branch));
+    return group;
+  }
+  list.replaceChildren(...roots.map(branch));
+  $('agent-mailbox').hidden = !mail.size;
+  const received = [...mail.values()].filter(item => item.received).length;
+  text('agent-mail-count', `消息箱 · ${received}/${mail.size} 已送达`);
+  $('agent-mail-list').replaceChildren(...[...mail.values()].map(item => {
+    const row = node('li');
+    row.append(node('strong', '', path(item.from) + ' → ' + path(item.to)),
+      node('small', '', mailKinds[item.kind] + ' · ' + (item.received ? '已送达' : '待接收')), node('p', '', item.text));
+    return row;
+  }));
+  syncAgentControls();
+}
+function canAct(target) {
+  const agent = agentView.agents.get(target.id)?.current;
+  return agent && agent.status !== 'closed' && target.key === draftKey(target.id) && !pendingAgents.has(target.key)
+    && agentView.live && state.turn?.id === target.turnId && isRunning() && !state.cancelling && state.connection === 'live';
+}
+function syncAgentControls() {
+  for (const button of $('agent-list').querySelectorAll('.agent-stop')) {
+    button.disabled = !canAct({ id: button.dataset.id, key: draftKey(button.dataset.id), turnId: state.turn?.id });
+  }
+  if (!agentTarget || !$('agent-dialog').open) return;
+  const available = canAct(agentTarget);
+  $('agent-send').disabled = $('agent-followup').disabled = !available || !$('agent-input').value.trim();
+  text('agent-hint', available || pendingAgents.has(agentTarget.key)
+    ? '发送消息不会唤醒空闲的子 Agent。追加任务会让它继续工作。'
+    : '当前回合暂时无法发送。草稿会保留在此页面。');
+}
+async function actOnAgent(target, action) {
+  if (!canAct(target)) return;
+  const generation = state.generation, { key, turnId, id } = target;
+  const draft = action === 'interrupt' ? undefined : drafts.get(key);
+  if (action !== 'interrupt' && !draft?.value.trim()) return;
+  pendingAgents.add(key);
+  $('agent-error').hidden = true;
+  syncAgentControls();
+  try {
+    await state.client.agentAction(state.selectedId, turnId, id, action, draft?.value);
+    if (draft && drafts.get(key) === draft) {
+      drafts.delete(key);
+      if (agentTarget?.key === key) {
+        $('agent-input').value = '';
+        $('agent-dialog').close();
+      }
+    }
+  } catch (error) {
+    if (generation !== state.generation) return;
+    if ($('agent-dialog').open && agentTarget?.key === key) {
+      text('agent-error', errorText(error)); $('agent-error').hidden = false;
+    } else showNotice(errorText(error));
+  } finally {
+    pendingAgents.delete(key);
+    syncAgentControls();
+  }
+}
+$('agent-input').addEventListener('input', () => {
+  const value = $('agent-input').value;
+  if (value) drafts.set(agentTarget.key, { value });
+  else drafts.delete(agentTarget.key);
+  syncAgentControls();
+});
+$('agent-dialog').addEventListener('close', () => {
+  if (!agentView.live || agentView.agents.get(agentTarget?.id)?.current.status === 'closed') {
+    renderedAgents = null;
+    renderAgents();
+  }
+});
+$('agent-send').addEventListener('click', () => void actOnAgent(agentTarget, 'send'));
+$('agent-followup').addEventListener('click', () => void actOnAgent(agentTarget, 'followup'));
+
 function renderInspector() {
   renderJobs();
+  renderAgents();
   const events = currentTurnEvents();
   const running = isRunning();
   const waiting = state.approvals.length > 0;
@@ -211,7 +348,7 @@ function renderInspector() {
         : event.commandPrefix ? '已记住命令规则' : (event.approved ? '你已批准' : '你已拒绝');
       timeline.push([label, event.commandPrefix || event.name]);
     }
-    if (event.type === 'files.changed') timeline.push(['文件已修改', (event.paths || []).join(', ')]);
+    if (event.type === 'files.changed') timeline.push([event.agentPath ? '文件已修改 · ' + event.agentPath : '文件已修改', (event.paths || []).join(', ')]);
     if (event.type === 'context.trimmed') timeline.push([event.toolResults ? `已压缩 ${event.toolResults} 条工具结果` : '已精简旧轮次', 'context.trimmed']);
     if (event.type === 'turn.completed') timeline.push(['本回合完成', 'turn.completed']);
     if (event.type === 'turn.cancelled') timeline.push(['本回合已取消', 'turn.cancelled']);
@@ -263,15 +400,26 @@ function pretty(value) {
   try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
 }
 function buildItems(streamedReply) {
-  let modelStart, submitted;
+  let modelStart, submitted, grouped = false;
+  agentView = projectAgents(state.events, state.turn);
   const items = [], tools = new Map();
   function getTool(id, name) {
     if (tools.has(id)) return tools.get(id);
-    const tool = { type: 'tool', id, name: name || 'tool', args: '', result: null, status: 'pending' };
+    const tool = { type: 'tool', id, name: name || 'tool', args: '', result: null, status: 'pending', grouped };
     tools.set(id, tool); items.push(tool); return tool;
   }
   for (const [index, event] of state.events.entries()) {
-    if (event.type === 'turn.started') submitted = undefined;
+    if (event.type === 'turn.started') {
+      submitted = undefined;
+      grouped = false;
+      tools.clear();
+    }
+    const activity = agentView.shortcuts.get(index);
+    if (activity) {
+      grouped = true;
+      for (const tool of tools.values()) tool.grouped = true;
+      items.push({ type: 'agents', id: index, content: agentSummary(activity) });
+    }
     if (event.type === 'turn.input') {
       submitted = event.content;
       items.push({ type: 'message', id: index, role: 'user', content: submitted });
@@ -280,7 +428,7 @@ function buildItems(streamedReply) {
     if (event.type === 'turn.completed' || event.type === 'turn.cancelled' || event.type === 'turn.failed') modelStart = undefined;
     if (event.type === 'message') {
       const message = event.message;
-      if (!message) continue;
+      if (!message || message.agentMail) continue;
       if (message.hookFeedback) items.push({ type: 'notice', id: index, content: message.content });
       else if (message.role === 'user' && message.jobResult) {
         const receipt = getTool(message.jobResult, '后台命令结果');
@@ -313,7 +461,7 @@ function buildItems(streamedReply) {
     if (event.type === 'turn.failed') items.push({ type: 'notice', id: index, error: true, content: `执行失败：${event.error || '未知错误'}` });
     if (event.type === 'turn.cancelled') items.push({ type: 'notice', id: index, content: '本回合已停止。你可以发送新的消息继续。' });
   }
-  return { items, nextReplyId: modelStart };
+  return { items: items.filter(visibleItem), nextReplyId: modelStart };
 }
 function reasoningElement(item) {
   const card = node('details', 'reasoning-card');
@@ -377,6 +525,17 @@ function createRow(item) {
   if (item.type === 'reasoning') return reasoningElement(item);
   if (item.type === 'message') return messageElement(item);
   if (item.type === 'tool') return toolElement(item);
+  if (item.type === 'agents') {
+    const button = node('button', 'agent-link', item.content);
+    button.type = 'button';
+    button.setAttribute('aria-controls', 'agent-section');
+    button.addEventListener('click', () => {
+      if ($('inspector').hidden) $('inspector-toggle').click();
+      $('agent-section').focus({ preventScroll: true });
+      $('agent-section').scrollIntoView({ block: 'nearest' });
+    });
+    return button;
+  }
   if (item.type === 'thinking') {
     const thinking = node('div', 'thinking');
     thinking.append(node('span', 'thinking-dot'), 'Agent 正在处理…');
@@ -415,7 +574,7 @@ function renderRows(items, start = 0) {
     }
     if (item.type === 'message' || item.type === 'reasoning') updateProse(element, item, previous);
     else if (item.type === 'tool') updateTool(element, item, previous);
-    else if (item.type === 'notice' && previous && item.content !== previous.content) element.textContent = item.content;
+    else if ((item.type === 'notice' || item.type === 'agents') && previous && item.content !== previous.content) element.textContent = item.content;
     rows[index++] = { item, element };
   }
   while (rows.length > index) rows.pop().element.remove();
@@ -443,7 +602,7 @@ function renderApprovals() {
   for (const approval of state.approvals) {
     const card = node('section', 'approval-card');
     const heading = node('div', 'approval-heading');
-    heading.append(node('span', '', '◇'), `需要确认 · ${approval.name}`);
+    heading.append(node('span', '', '◇'), [approval.agentPath, '需要确认', approval.name].filter(Boolean).join(' · '));
     card.append(heading, node('p', '', approval.effect === 'shell' ? '此命令将在本机执行，请核对后批准。' : '请检查以下操作内容，再决定是否继续。'), node('pre', 'approval-preview', approval.preview));
     const actions = node('div', 'approval-actions');
     const choices = [['拒绝', false, false]];
@@ -518,7 +677,7 @@ function consumeFrame(frame, generation) {
       if (frame.event.type === 'model.start' || reply) {
         state.delta = ''; state.reasoningDelta = '';
       }
-      if (frame.event.type === 'message' && frame.event.message?.role === 'user') void refreshSessions();
+      if (frame.event.type === 'message' && frame.event.message?.role === 'user' && !frame.event.message.agentMail) void refreshSessions();
       renderConversation(streamedReply);
     }
   }

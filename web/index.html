@@ -97,6 +97,11 @@
         <aside class="inspector" id="inspector" aria-label="运行详情" hidden>
           <div class="inspector-heading"><span>运行详情</span><button type="button" class="icon-button" id="close-inspector" aria-label="关闭运行详情"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
           <div class="run-status-card"><div class="run-status-symbol" id="run-status-symbol" aria-hidden="true">◌</div><strong id="run-status">准备就绪</strong><p id="run-description">发送任务后，执行过程会显示在这里。</p><div class="run-metrics"><div><strong id="model-count">0</strong><span>模型步骤</span></div><div><strong id="tool-count">0</strong><span>工具调用</span></div></div></div>
+          <section class="inspector-section" id="agent-section" aria-labelledby="agent-heading" tabindex="-1" hidden>
+            <h2 id="agent-heading">会话中的子 Agent</h2>
+            <div id="agent-list"></div>
+            <details id="agent-mailbox"><summary id="agent-mail-count">消息箱</summary><ol class="activity-list" id="agent-mail-list"></ol></details>
+          </section>
           <section class="inspector-section" id="job-section" hidden><h2>后台命令</h2><ul class="activity-list" id="job-list"></ul></section>
           <div class="inspector-section"><h2>执行过程</h2><ol class="activity-list" id="activity-list"><li class="activity-placeholder">还没有执行记录</li></ol></div>
           <div class="inspector-section"><h2>运行配置</h2><dl class="config-list"><div><dt>Provider</dt><dd id="config-provider">—</dd></div><div><dt>算法</dt><dd id="config-mode">—</dd></div><div><dt>权限</dt><dd id="config-approval">—</dd></div><div><dt>Shell</dt><dd id="config-shell">—</dd></div><div><dt>单次请求</dt><dd id="config-request-timeout">—</dd></div><div><dt>整轮任务</dt><dd id="config-turn-timeout">—</dd></div><div><dt>连接</dt><dd id="config-protocol">HTTP + SSE</dd></div></dl><div class="session-reference"><div><span>会话 ID</span><button id="copy-session-id" type="button" aria-label="复制当前会话 ID" title="复制会话 ID，用于 CLI --session" disabled>复制</button></div><code id="current-session-id">尚未建立会话</code></div></div>
@@ -105,6 +110,13 @@
     </div>
     <button class="panel-backdrop" id="panel-backdrop" type="button" aria-label="关闭侧边面板" hidden></button>
   </div>
+  <dialog class="settings-dialog" id="agent-dialog" aria-labelledby="agent-title">
+    <div class="settings-heading"><h2 id="agent-title">联系子 Agent</h2><form method="dialog"><button class="icon-button" aria-label="关闭消息窗口">×</button></form></div>
+    <p class="settings-description" id="agent-hint">发送消息不会唤醒空闲的子 Agent。追加任务会让它继续工作。</p>
+    <label class="settings-field">消息或任务<textarea id="agent-input" rows="5" maxlength="8000" aria-describedby="agent-hint" autofocus></textarea></label>
+    <p class="settings-error" id="agent-error" role="alert" hidden></p>
+    <div class="settings-actions"><button type="button" id="agent-send">发送消息</button><button type="button" id="agent-followup">追加任务</button></div>
+  </dialog>
   <dialog class="settings-dialog" id="model-dialog" aria-labelledby="model-title">
     <form id="model-form" autocomplete="off">
       <div class="settings-heading"><h2 id="model-title">切换模型</h2><button class="icon-button" id="close-model" type="button" aria-label="关闭模型选择">×</button></div>

@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "module": "ESNext", "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "types": ["node", "electron"], "jsx": "react-jsx", "allowJs": true,
+    "strict": true, "skipLibCheck": true, "noEmit": true, "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["*.ts", "renderer/**/*.ts", "renderer/**/*.tsx", "tests/**/*.ts"]
+}

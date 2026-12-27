@@ -4,7 +4,7 @@ import { commandRule, hasCommandRule, rememberCommandRule } from '../permissions
 import type { HookRunner } from '../extensions/hooks.js';
 export interface Prepared { preview: string; run(signal: AbortSignal): Promise<unknown> }
 export interface Tool extends ToolSpec { effect: Effect; prepare(args: Record<string, unknown>): Promise<Prepared> }
-export interface ApprovalRequest { name: string; effect: Effect; preview: string; commandPrefix?: string }
+export interface ApprovalRequest { name: string; effect: Effect; preview: string; commandPrefix?: string; agentPath?: string }
 export type ApprovalDecision = boolean | 'remember';
 export type Approve = (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
 export type Reviewer = (request: ApprovalRequest, signal: AbortSignal) => Promise<'allow' | 'deny' | 'ask'>;

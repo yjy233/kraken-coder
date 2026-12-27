@@ -39,12 +39,12 @@ export const runLoop: Algorithms['runLoop'] = async (messages, runtime) => {
       runtime.checkpoint(message);
       history.push(message);
     }
-    const jobs = runtime.takeJobMessages?.() ?? [];
-    for (const job of jobs) {
-      runtime.checkpoint(job);
-      history.push(job);
+    const observations = [...(runtime.takeJobMessages?.() ?? []), ...(runtime.takeAgentMessages?.() ?? [])];
+    for (const observation of observations) {
+      runtime.checkpoint(observation);
+      history.push(observation);
     }
-    return inputs.length > 0 || jobs.length > 0;
+    return inputs.length > 0 || observations.length > 0;
   };
   for (let step = 0; step < runtime.maxSteps; step++) {
     runtime.signal.throwIfAborted();

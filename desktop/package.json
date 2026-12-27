@@ -1,0 +1,32 @@
+{
+  "name": "kraken-desktop",
+  "productName": "Kraken Desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kraken Coder 独立桌面工作台",
+  "author": "Kraken Coder",
+  "main": "build/main.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "start": "npm run build && electron .",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "package": "npm run typecheck && npm run build && node package.mjs",
+    "smoke": "npm run build && electron tests/smoke.cjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "electron": "^45.8.2",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

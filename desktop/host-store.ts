@@ -1,0 +1,195 @@
+import { randomUUID } from 'node:crypto'
+import {
+  closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
+  renameSync, rmSync, writeFileSync,
+} from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { apiUrl } from '../src/providers/http.js'
+import { validateModelId } from '../src/providers/profiles.js'
+import type { Project, Settings } from './shared.js'
+
+const defaults: Settings = { provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false }
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const validSession = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id)
+
+/** Use the same canonical endpoint when saving credentials and fetching a model catalog. */
+export function validateEndpoint(input: unknown): string {
+  try {
+    if (typeof input !== 'string' || input.length > 2048 || !/^https?:\/\/[^/]/i.test(input) ||
+        /[\x00-\x20\x7f\s\\?#]/.test(input)) throw new Error()
+    apiUrl(input, '') // Share the provider's HTTPS / loopback HTTP and credential restrictions.
+    return new URL(input).href.replace(/\/+$/, '')
+  } catch {
+    throw new Error('模型地址须为 HTTPS 或本机回环 HTTP，不能包含凭证、查询或片段')
+  }
+}
+
+/** Accept the same five non-secret fields from IPC and from disk. Never spread caller data into the registry. */
+export function validateSettings(input: unknown): Settings {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(key => !Object.hasOwn(defaults, key)) ||
+      Object.keys(defaults).some(key => !Object.hasOwn(input, key))) throw new Error('项目设置字段无效')
+  const { provider, model, baseUrl, approval, allowShell } = input as Settings
+  if (!['demo', 'compatible', 'responses'].includes(provider) ||
+      !['read-only', 'ask', 'auto-review', 'workspace-write', 'full-auto'].includes(approval) ||
+      typeof allowShell !== 'boolean' || typeof model !== 'string' || typeof baseUrl !== 'string') {
+    throw new Error('项目设置无效')
+  }
+  if (provider !== 'demo' || model) validateModelId(model)
+  const endpoint = provider === 'demo' && !baseUrl ? '' : validateEndpoint(baseUrl)
+  return { provider, model, baseUrl: endpoint, approval, allowShell }
+}
+
+type Entry = Omit<Project, 'name'> & { identity: string; hidden?: boolean }
+function project({ workspaceId, path, settings, lastSession }: Entry): Project {
+  return { workspaceId, path, name: basename(path), settings: { ...settings }, ...(lastSession ? { lastSession } : {}) }
+}
+
+function directoryIdentity(path: string): string {
+  const stat = lstatSync(path, { bigint: true })
+  if (!stat.isDirectory()) throw new Error('所选位置必须是文件夹')
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
+}
+
+function contains(root: string, path: string): boolean {
+  const rel = relative(root, path)
+  return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
+}
+const overlap = (a: string, b: string) => contains(a, b) || contains(b, a)
+
+function readRegistry(path: string): Entry[] {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return []
+  const invalid = new Error('项目列表损坏，未覆盖原文件')
+  if (!stat.isFile() || stat.nlink !== 1) throw invalid
+  let data: { version: number; projects: Entry[] }
+  try { data = JSON.parse(readFileSync(path, 'utf8')) } catch { throw invalid }
+  if (data?.version !== 1 || !Array.isArray(data.projects)) throw invalid
+  const ids = new Set<string>()
+  const active: string[] = []
+  return data.projects.map(item => {
+    if (!item || typeof item.workspaceId !== 'string' || !uuid.test(item.workspaceId) || ids.has(item.workspaceId) ||
+        typeof item.path !== 'string' || !isAbsolute(item.path) || resolve(item.path) !== item.path || item.path.includes('\0') ||
+        typeof item.identity !== 'string' || !/^\d+:\d+:-?\d+$/.test(item.identity) ||
+        (item.lastSession !== undefined && !validSession(item.lastSession)) ||
+        (item.hidden !== undefined && typeof item.hidden !== 'boolean')) throw invalid
+    ids.add(item.workspaceId)
+    if (!item.hidden) {
+      if (active.some(root => overlap(root, item.path))) throw invalid
+      active.push(item.path)
+    }
+    return { workspaceId: item.workspaceId, path: item.path, identity: item.identity,
+      settings: validateSettings(item.settings), lastSession: item.lastSession, hidden: item.hidden }
+  })
+}
+
+/** One writer in the desktop main process. No repository settings, .env files or credentials are read here. */
+export class HostStore {
+  private readonly root: string
+  private readonly rootIdentity: string
+  private readonly file: string
+  private entries: Entry[]
+
+  constructor(userData: string) {
+    if (!isAbsolute(userData)) throw new Error('应用数据目录必须是绝对路径')
+    mkdirSync(userData, { recursive: true, mode: 0o700 })
+    this.rootIdentity = directoryIdentity(userData)
+    this.root = realpathSync.native(userData)
+    this.file = join(this.root, 'projects.json')
+    this.entries = readRegistry(this.file)
+  }
+
+  private checkRoot(): void {
+    if (realpathSync.native(this.root) !== this.root || directoryIdentity(this.root) !== this.rootIdentity) {
+      throw new Error('应用数据目录已变化，请重新启动')
+    }
+  }
+
+  private save(entries: Entry[]): void {
+    this.checkRoot()
+    const temp = this.file + '.' + randomUUID() + '.tmp'
+    const fd = openSync(temp, 'wx', 0o600)
+    try {
+      try {
+        writeFileSync(fd, JSON.stringify({ version: 1, projects: entries }) + '\n')
+        fsyncSync(fd)
+      } finally { closeSync(fd) }
+      renameSync(temp, this.file)
+      this.entries = entries
+    } finally { rmSync(temp, { force: true }) }
+  }
+
+  private entry(id: string): Entry {
+    const item = this.entries.find(row => !row.hidden && row.workspaceId === id)
+    if (!item) throw new Error('未登记此项目，请重新选择文件夹')
+    try {
+      if (realpathSync.native(item.path) !== item.path || directoryIdentity(item.path) !== item.identity ||
+          overlap(item.path, this.root)) throw new Error()
+    } catch {
+      throw new Error('项目目录已移动、被替换或不可访问，请移出最近项目后重新选择')
+    }
+    return item
+  }
+
+  // Keep missing projects removable, without touching each project on application startup.
+  list(): Project[] { return this.entries.filter(row => !row.hidden).map(project) }
+  get(workspaceId: string): Project { return project(this.entry(workspaceId)) }
+
+  add(path: string): Project {
+    if (!isAbsolute(path)) throw new Error('项目目录必须是绝对路径')
+    const canonical = realpathSync.native(path)
+    const identity = directoryIdentity(canonical)
+    if (overlap(canonical, this.root)) throw new Error('项目不能与应用数据目录重叠')
+    for (const row of this.entries) {
+      if (row.hidden) continue
+      if (row.path === canonical || row.identity === identity) return this.open(row.workspaceId)
+      if (overlap(canonical, row.path)) throw new Error('项目目录不能互相包含，请先移出重叠的最近项目')
+    }
+    const previous = this.entries.find(row => row.path === canonical && row.identity === identity)
+    const item: Entry = previous ? { ...previous, hidden: false } : {
+      workspaceId: randomUUID(), path: canonical, identity, settings: { ...defaults },
+    }
+    this.save([item, ...this.entries.filter(row => row !== previous)])
+    return project(item)
+  }
+
+  open(workspaceId: string): Project {
+    const item = this.entry(workspaceId)
+    if (this.entries[0] !== item) this.save([item, ...this.entries.filter(row => row !== item)])
+    return project(item)
+  }
+
+  home(workspaceId: string): string {
+    const item = this.entry(workspaceId)
+    this.checkRoot()
+    const homes = join(this.root, 'workspaces'), home = join(homes, item.workspaceId)
+    for (const dir of [homes, home]) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      directoryIdentity(dir) // A pre-existing symlink must not redirect journals into a project.
+    }
+    return home
+  }
+
+  forget(workspaceId: string): void {
+    const item = this.entries.find(row => !row.hidden && row.workspaceId === workspaceId)
+    if (!item) throw new Error('未登记此项目')
+    // Only the native folder picker can reactivate the same directory. Require new grants.
+    const settings: Settings = { ...item.settings, approval: 'ask', allowShell: false }
+    this.save(this.entries.map(row => row === item ? { ...item, settings, hidden: true } : row))
+  }
+
+  saveSettings(workspaceId: string, settings: Settings): Project {
+    const item = this.entry(workspaceId)
+    const updated = { ...item, settings: validateSettings(settings) }
+    this.save(this.entries.map(row => row === item ? updated : row))
+    return project(updated)
+  }
+
+  setLastSession(workspaceId: string, sessionId: string): void {
+    const item = this.entry(workspaceId)
+    if (!validSession(sessionId)) throw new Error('无效的会话 ID')
+    if (item.lastSession !== sessionId) {
+      this.save(this.entries.map(row => row === item ? { ...item, lastSession: sessionId } : row))
+    }
+  }
+}

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Kraken Desktop</title>
+  <defs>
+    <linearGradient id="slate" x1="0" y1="0" x2=".36" y2="1">
+      <stop stop-color="#43536b"/>
+      <stop offset=".53" stop-color="#252f40"/>
+      <stop offset="1" stop-color="#151e2c"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".27"/>
+      <stop offset=".6" stop-color="#fff" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#0e131c" stop-opacity=".65"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#e3ebff"/>
+    </linearGradient>
+    <path id="tile" d="M389 101H635C737 101 787 105 834 139C884 175 923 224 923 389V635C923 800 884 849 834 885C787 919 737 923 635 923H389C287 923 237 919 190 885C140 849 101 800 101 635V389C101 224 140 175 190 139C237 105 287 101 389 101Z"/>
+    <path id="k" d="M351 295V729M661 295 351 567M494 446 678 729"/>
+    <filter id="shadow" x="-.12" y="-.12" width="1.24" height="1.28">
+      <feGaussianBlur stdDeviation="15"/>
+    </filter>
+  </defs>
+  <use href="#tile" transform="translate(0 17)" fill="#091020" opacity=".27" filter="url(#shadow)"/>
+  <use href="#tile" fill="url(#slate)" stroke="url(#rim)" stroke-width="6"/>
+  <g fill="none" stroke-width="102" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#k" transform="translate(0 8)" stroke="#0e1928" opacity=".4"/>
+    <use href="#k" stroke="url(#ink)"/>
+  </g>
+</svg>

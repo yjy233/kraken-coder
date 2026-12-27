@@ -1,3 +1,4 @@
+import type { AgentMail } from '../runtime/types.js';
 /** 协议层只描述数据；这里不依赖 CLI、HTTP 或文件系统。 */
 export type Mode = 'reference' | 'learner';
 export type Policy = 'read-only' | 'ask' | 'auto-review' | 'workspace-write' | 'full-auto';
@@ -16,6 +17,8 @@ export interface Message {
   /** Host-assigned IDs on durable shell receipts. A user-role job result is a host observation. */
   jobStarted?: string;
   jobResult?: string;
+  agentMail?: AgentMail;
+  agentInputId?: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
   reasoningContent?: string;
@@ -37,7 +40,7 @@ export interface Schema {
   maximum?: number;
 }
 export interface ToolSpec { name: string; description: string; parameters: Schema }
-export interface ModelReply extends Omit<Message, 'role' | 'toolCallId' | 'steered' | 'skillContext' | 'hookContext' | 'hookFeedback' | 'jobStarted' | 'jobResult'> {}
+export interface ModelReply extends Omit<Message, 'role' | 'toolCallId' | 'steered' | 'skillContext' | 'hookContext' | 'hookFeedback' | 'jobStarted' | 'jobResult' | 'agentMail' | 'agentInputId'> {}
 export interface Provider {
   name: string;
   complete(messages: readonly Message[], tools: ToolSpec[], signal: AbortSignal): Promise<ModelReply>;
@@ -54,6 +57,7 @@ export interface LoopRuntime {
   checkpoint(message: Message): void;
   takeSteering?(): string[];
   takeJobMessages?(): Message[];
+  takeAgentMessages?(): Message[];
   prepareSteering?(text: string): Promise<Message>;
   beforeFinish?(answer: string): Promise<string | undefined>;
   context(messages: Message[]): Message[] | Promise<Message[]>;

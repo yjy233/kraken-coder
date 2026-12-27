@@ -325,3 +325,31 @@
   .approval-actions { justify-content: flex-start; }
   .settings-dialog { padding: 16px; }
 }
+
+/* Session-scoped agent threads and delivery receipts. */
+.agent-link {
+  display: block;
+  margin: 0 0 14px 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--detail-line);
+  border-radius: 11px;
+  font-size: 13px;
+  color: var(--detail-blue);
+  text-align: left;
+}
+.agent-link:hover, .agent-actions button:hover { background: var(--detail-surface); }
+#agent-section, #agent-title { overflow-wrap: anywhere; }
+#agent-section { font-size: 12px; line-height: 1.55; }
+#agent-section summary { padding-block: 6px; cursor: pointer; }
+.agent-branch .agent-branch { padding-left: 10px; border-left: 1px solid var(--detail-line); }
+.agent-item, #agent-mailbox { border-top: 1px solid var(--detail-line); }
+.agent-item .tool-status { margin-left: 7px; }
+.agent-item small, .agent-task code { display: block; color: var(--detail-muted); }
+.agent-task { margin: 8px 0; padding: 8px; background: var(--detail-surface); border-radius: 8px; }
+.agent-task p, #agent-mail-list p { margin: 0; white-space: pre-wrap; max-height: 180px; overflow: auto; }
+.agent-task .agent-result, #agent-mail-list p { margin-top: 5px; }
+.agent-actions { display: flex; gap: 6px; margin: 6px 0 10px; }
+.agent-actions button { padding: 3px 9px; border: 1px solid var(--detail-line); border-radius: 7px; }
+#agent-mailbox > summary { color: var(--detail-blue); }
+#agent-input { width: 100%; padding: 8px; border: 1px solid var(--detail-line); border-radius: 8px; resize: vertical; }
+@media (max-width: 640px) { .agent-link { margin-left: 0; } }

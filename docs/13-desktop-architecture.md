@@ -1,0 +1,165 @@
+# 13 · Kraken Desktop 独立桌面端架构
+
+**本地可运行版 · 2026-12-27 · macOS Apple Silicon**　[子 Agent 与消息箱](14-agent-runtime.md) · [Web 与 CLI](10-agent-server.md)
+
+用户安装后双击打开 Kraken，选择本地项目，就能发任务、审阅补丁、确认命令和查看测试结果。无需打开浏览器、安装 VS Code、手动启动服务或填写端口。首版 macOS 应用自带运行 Agent 所需的 Node.js 环境。
+
+**桌面应用自己管理 Agent 的生命周期。** 采用 Electron + TypeScript，界面用 Chromium 和 React。窗口负责交互，主进程管理系统权限和项目，每个活跃项目有一个独立的 Agent 工作进程。桌面走私有进程通信（IPC），Web 和远程模式 CLI 继续走 HTTP + SSE。两条路径共用回合调度和执行核心。
+
+![工作台与进程架构。项目 A 等待批准计算器补丁，项目 B 继续运行测试。](design/kraken-desktop.svg)
+
+## 1 · 从一个用户动作看整个系统
+
+在 [计算器示例](../examples/buggy-calculator/calculator.js) 中，用户让 Kraken 修复加法。与此同时，另一个项目正在跑回归测试。上图是交互设计示意，文末附实际窗口截图。
+
+1. **打开项目。** 主进程弹出系统目录选择器，解析真实路径，登记目录身份后返回稳定的 `workspaceId`。选择最近项目时重新核对目录身份。
+2. **发起任务。** 左栏按项目分组展示会话。中间列新建或选中会话，收到首份快照后再提交。输入框在执行期间提供「调整当前任务」「排到下一轮」和「停止」。
+3. **审阅改动。** 工作进程准备好补丁，右栏显示 `calculator.js` 的减号变加号。用户批准后，工作进程再次核对文件、执行写入并报告结果。若用户已在编辑器中改过文件，显示冲突，保留用户的改动。
+4. **查看验证。** 时间线分别展示补丁应用结果和测试退出码。切去看另一个项目时，当前任务继续。需要审批时，左栏标出所属会话，系统通知可跳回对应位置。
+5. **再次打开。** 恢复上次项目和会话。仍在运行的进程提供最新快照，已经退出的进程只能从磁盘恢复历史和已保存的任务结果。
+
+首版以项目、会话和变更审阅为主。完整代码编辑器、交互式终端、同一目录并行写入、跨机器控制和云同步留到后续。普通对话仍可在项目会话里进行。
+
+## 2 · 进程边界
+
+| 位置 | 持有的状态与职责 | 对外提供 |
+| --- | --- | --- |
+| 窗口 Renderer | 当前选择、草稿、滚动与折叠状态，消息和工具时间线，待审批视图 | 用户明确触发的操作，按会话订阅与退订 |
+| 预加载脚本 Preload | 逐项声明允许调用的方法，缓存首帧前的消息，清理监听器 | 受限的 `window.kraken` 接口，不暴露 Node、原始 IPC 或任意文件访问 |
+| 桌面主进程 Main | 项目注册表、窗口授权、凭证、系统通知、工作进程的创建与回收 | 目录选择、会话路由、进程状态和安全设置 |
+| 项目工作进程 Worker | 一个 `AgentService`，管理活动回合、等待审批、输入队列、后台命令与订阅 | 接收已校验的业务命令，返回结果、会话事件和项目活动摘要 |
+| 共用执行核心 | [runTurn](../src/core/agent.ts)、模型、工具、策略、[SessionStore](../src/session/store.ts)、[ShellJobs](../src/tools/jobs.ts) | 继续负责模型循环、文件操作、工具权限、会话日志和任务快照 |
+
+选择 Electron 的主要原因是当前 Agent 和工具链已经运行在 Node.js 上。可以用 [utilityProcess](https://www.electronjs.org/docs/latest/api/utility-process) 承载现有代码，把同步日志写入、模型调用和命令调度移出界面与主进程。代价是安装包体积和每个活跃项目的内存开销。项目按需启动，最近项目列表只读索引，不为每条历史记录启动进程。
+
+### 两种入口共用一套调度逻辑
+
+[startAgentServer](../src/server/server.ts) 保留 HTTP 路由、静态资源、来源校验和 SSE 推送。[AgentService](../src/server/agent-service.ts) 统一处理会话投影、审批、后台续轮、子任务控制与订阅。
+
+```mermaid
+flowchart LR
+    Window[桌面窗口] -->|Preload| Main[桌面主进程]
+    Main -->|私有 IPC| Worker[项目工作进程]
+    Web[Web 和远程 CLI] --> SDK[AgentClient]
+    SDK -->|HTTP + SSE| Server[本机 HTTP 适配器]
+    Worker --> Service[AgentService]
+    Server --> Service
+    Service --> Core[runTurn]
+    Direct[CLI 直接模式] --> Core
+    Core --> Runtime[AgentRuntime、模型、工具和会话日志]
+```
+
+图中箭头表示代码依赖。桌面工作进程和本机 HTTP 服务各自实例化 `AgentService`。桌面默认不监听 TCP 端口，现有 `serve` 独立运行，Web 和 CLI 无法直接接管桌面中的活动审批。当前本机 HTTP 服务允许可访问该端口的本机进程提交任务和审批，随机端口也不能证明调用方身份。以后若开放跨端接管，需要单独设计授权、撤销和工作区绑定。
+
+### 项目如何并发
+
+- 主进程维护 `realpath → workspaceId → worker` 映射。应用单实例，同一路径的别名复用同一进程。拒绝把应用数据目录或其祖先、子目录作为项目。拒绝同时登记根目录互相包含的两个项目。
+- **同项目一次一个根回合。** 同一根任务可并发多个子 Agent。另一会话同时提交返回 `turn_busy`。已交还句柄的后台命令独立显示。不同且互不重叠的项目各有独立 Worker。
+- 这个约束覆盖桌面应用管理的进程。现有 JSONL 锁只保护同一个会话日志，独立 CLI、另一台服务或外部编辑器仍可能修改文件。保留 [补丁写入前的二次检查](../src/tools/patch.ts)。需要同一仓库多任务并行改代码时，优先为每个任务分配独立 Git worktree。
+
+## 3 · 命令与事件怎样往返
+
+沿用[协议 v1](../src/server/protocol.ts) 的 `SessionSnapshot`、`TurnState`、`PendingApproval` 和 `ServerFrame`。Web 使用 [AgentClient](../src/client/client.js)，桌面的 [DesktopBridge](../desktop/shared.ts) 由 [preload](../desktop/preload.ts) 暴露给本地窗口。以下节选启动回合的相关方法。
+
+```ts
+type Target = { workspaceId: string; sessionId: string }
+interface DesktopBridge {
+  chooseProject(): Promise<ProjectView | null>
+  createSession(workspaceId: string): Promise<SessionSummary>
+  watchSession(target: Target, onFrame: (frame: ServerFrame) => void): {
+    ready: Promise<void>  // 首帧快照已应用
+    dispose(): void       // 只释放订阅
+  }
+  startTurn(target: Target, message: string): Promise<TurnState>
+  approve(target: Target, approvalId: string, approved: boolean): Promise<void>
+  cancelTurn(target: Target, turnId: string): Promise<void>
+  cancelJob(target: Target, jobId: string): Promise<void>
+}
+```
+
+| 命令或事件 | 关键约束 |
+| --- | --- |
+| `chooseProject`、`openRecent` | 用户从系统对话框选目录，最近项目只传已登记的 ID。主进程校验来源窗口、主框架及项目授权 |
+| `sessions`、`createSession`、`watchSession` | Worker 校验项目与 Provider 归属。订阅先给快照，再发增量，释放订阅不取消任务 |
+| `startTurn`、`queueInput`、`removeInput`、`resumeFollowUps` | 启动新回合或把 `steer` / `follow_up` 绑定当前 `turnId`。沿用消息长度、队列上限和失败暂停规则 |
+| `approve`、`cancelTurn`、`cancelJob` | 分别绑定 `approvalId`、`turnId`、`jobId`。审批只能处理一次。停止命令与停止回合分开呈现 |
+| `agentAction` | 以当前项目、会话、根回合和 Agent ID 定位，支持发信、唤醒与停止。历史任务只读 |
+| `onHostEvent` | 主进程聚合各 Worker 的活动会话、运行状态、待审批数和后台任务数，切换项目后侧栏继续更新 |
+
+**启动与退出。** 主进程启动打包好的 Worker，传入已授权的项目根、独立数据目录与配置。Worker 完成初始化后回应协议版本和项目 ID。握手不匹配或超时，主进程停止该进程并显示诊断，界面保留尚未提交的内容。应用退出时通过专用管理消息关闭 Worker，窗口无权直接终止进程。
+
+**路由与校验。** [ProjectWorker](../desktop/project-worker.ts) 在每个工作进程内递增请求 ID，preload 为每次订阅生成随机标识。[主进程](../desktop/main.ts) 校验窗口来源、主框架、窗口代次、项目身份和工作进程对象。[工作进程](../desktop/worker.ts) 只接受白名单命令，由服务再次核对会话和操作目标。请求 ID 只用于关联响应，提交超时后需要先核对状态。
+
+**视图更新。** [桌面会话控制器](../desktop/renderer/useWorkspace.ts) 切换会话时废弃旧订阅。[时间线投影](../desktop/renderer/session.ts) 和[任务树](../desktop/renderer/agents.ts) 可从完整快照重建。Web 通过[独立视图](../web/agents.js)消费同一组事件。CLI 保留[单回合等待逻辑](../src/client/remote-turn.ts)。
+
+| 收到的数据 | 客户端行为 |
+| --- | --- |
+| `snapshot` | 核对 `snapshot.session.id`，整体替换历史、回合、审批、队列和任务，清空临时文本。草稿按项目和会话另存 |
+| `event` | 追加可见事件。回答与思考增量分开暂存，完整消息接替临时文本。按调用 ID 配对工具和结果 |
+| `state` | 替换 `turn / approvals / inputs`。只有当前审批列表可以生成操作按钮。终态清除临时文本 |
+| `jobs` | 替换该会话的后台命令摘要。现有事件只提供状态、命令与退出信息，实时终端输出需要另设接口 |
+
+事件可能比提交回执先到。回执只用于确认请求归属，不能把已经完成的回合改回运行中。通信中断时暂停写操作，恢复订阅后以新快照为准。提交结果不明时保留草稿并提示核对，禁止自动重发。审批过期时撤掉旧卡片并刷新。侧栏的活动摘要只负责导航，进入会话后重新核对审批。
+
+## 4 · 补丁审阅的证据
+
+右侧「变更」区分三种信息。这个边界决定了用户能否相信界面的“已修改”。
+
+| 显示 | 数据来源 | 操作 |
+| --- | --- | --- |
+| 待批准 | 当前 `PendingApproval.preview`。对 `apply_patch` 展示实际准备执行的补丁，解析失败则展示原文 | 按整个审批请求批准或拒绝，不能在界面悄悄删掉一部分修改 |
+| 本轮已写入 | 当前 [apply_patch](../src/tools/builtins.ts) 在成功后发出 `files.changed.paths`。首版据此列出文件，结合工具结果显示异常 | 仅展示已确认的路径。多文件执行中断时提示可能部分写入，需要核查 |
+| 本轮实际 diff（后续） | 在 [applyChanges](../src/tools/patch.ts) 每次成功写入后记录与 `turnId / callId` 关联的实际变更，限制大小并标出缺失部分 | 独立于项目原有未提交修改。外部编辑和任意 shell 改动无法仅靠补丁事件归因 |
+
+批准只代表允许执行。文件可能在审批期间变化，写入也可能部分失败。反过来，[PostToolUse](../src/tools/registry.ts) 可能在写入后拦截结果。仅凭模型提议、`tool.end.ok` 或整个工作区的 `git diff` 都无法准确还原本轮改动。首版不提供一键回滚。
+
+## 5 · 关窗、退出和异常恢复
+
+| 动作 | 预期行为 |
+| --- | --- |
+| 切换会话、窗口刷新或关闭最后一个窗口 | 撤下相应界面订阅。主进程保留活动 Worker，审批超时继续计时。收到通知可重新打开对应会话，通知正文不带代码或命令 |
+| 项目闲置 | 没有前台订阅、活动回合、待审批、未处理输入、运行中任务或待投递结果满两分钟后回收。最近项目记录保留 |
+| 后台命令结束 | `on_exit=record` 只留档。`on_exit=resume` 由服务将结果交给当前回合，或等项目空闲后续跑所属会话。取消、失败或暂停队列时遵循[既有调度规则](10-agent-server.md#后台命令与自动续轮) |
+| 明确退出应用 | 有任务或未送达输入时列出影响，可返回应用或停止后退出。先停止接单和自动续轮，再取消回合、结束持有的任务、等待日志关闭，最后退出进程 |
+| Worker 异常退出 | 断开该项目的所有旧订阅，显示中断。重新打开时读取历史，旧的运行中命令标为 `unknown`。不按旧 PID 杀进程，不自动重跑工具或批准请求。遇遗留锁先核验归属 |
+
+关窗后应用仍需存活。应用完全退出后不再提供后台执行。当前 shell 使用独立进程组，进程崩溃可能留下子进程。重启不能恢复旧审批等待、未持久化的输入队列或尚未投递的自动续轮。
+
+## 6 · 本机数据与权限
+
+- **项目注册表与运行数据。** 主进程在应用的 `userData` 中保存项目 ID、规范目录、最近会话与非敏感偏好。每项目独立使用 `userData/workspaces/<workspaceId>/` 作为 `home`，继续使用 `sessions/` 和 `shell-jobs/`。只把视图所需的可见事件发给窗口。桌面首版不自动导入 Web / CLI 的 `.kraken-coder` 历史，也不改写已有文件。
+- **模型与密钥。** 桌面配置由用户在应用中设置，跳过所选仓库的 [环境文件和 config.json](../src/config.ts)。主进程使用 [safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage) 保护凭证，只持久化密文，安全存储不可用时允许仅本次使用。按平台和明确的服务地址绑定密钥。设置页只写入或删除密钥，不能读取已保存明文。启动时通过私有通道传入 Worker，避免进入日志、启动参数、工具环境和会话快照。
+- **配置来源。** 将环境变量读取和 `.env` 写入留给 CLI / Web 的配置适配器。桌面统一向模型目录、[上下文窗口探测](../src/context/budget.ts)、[模型调用和自动审核](../src/core/agent.ts) 注入一致的凭证来源。活动回合固定配置，新配置从下一轮生效。切换后沿用 [Provider 兼容规则](../src/session/store.ts)，不兼容的历史保留并提示切回。
+- **项目授权。** 默认 `ask`，shell 关闭。shell 需从项目设置开启，桌面未开放自定义插件、Hook 和 MCP 配置。桌面支持切换审批策略，人工审批只对单次操作生效，显式禁用 [现有命令授权库](../src/permissions/command-rules.ts) 的自动查写，避免继承 CLI 的旧许可。项目里的指令和 Skills 不能提升权限。Worker 提供进程隔离，启用的 shell 仍有当前系统用户权限。
+- **窗口安全。** 只加载打包资源，启用沙箱与上下文隔离，关闭 Node 集成，按 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security) 限制导航和新窗口。模型回复、文件名和命令输出按不可信内容渲染。复用服务端的 `visible` 过滤，原始 Provider 数据、指令快照和已保存密钥留在受信端。
+
+## 7 · 启动、打包与验收
+
+在仓库根目录运行。开发环境需要 Node.js 24+。首次安装会下载 Electron，服务和 CLI 单独使用时无需安装桌面依赖。
+
+```bash
+npm ci
+npm --prefix desktop ci
+npm run desktop
+```
+
+在 macOS 上构建 Apple Silicon 版本。应用目录为 `desktop/release/Kraken Desktop-darwin-arm64/Kraken Desktop.app`。可以从 Finder 双击，也可以拖到「应用程序」。[打包脚本](../desktop/package.mjs) 只收集构建产物与最小应用清单，校验 Electron 缓存、打包 ASAR 并进行本机临时签名和校验。未使用 Apple Developer ID，未公证。项目本身使用的 Git、Node.js 和其他构建工具需在本机可用。
+
+```bash
+npm run verify
+npm run desktop:verify
+npm run desktop:package
+```
+
+| 验收入口 | 已验证的行为 |
+| --- | --- |
+| [服务测试](../tests/agent-service.test.ts)与[子任务控制测试](../tests/agent-controls.test.ts) | 无需监听端口即可运行服务，HTTP 客户端保留控制能力。覆盖跨会话寻址、旧回合、取消审批及等待期间调整任务 |
+| [Electron 实机脚本](../desktop/tests/smoke.cjs) | 使用临时配置和项目副本，替换系统选目录的返回值。验证真实主进程、预加载、项目进程、渲染器和文件读写。拒绝补丁时原文件不变，批准后计算器测试通过。项目中的 `.env` 未生效 |
+| [子 Agent 实机脚本](../desktop/tests/live-agents.cjs) | 本机模拟兼容接口让子 Agent 等待。窗口发信、唤醒，再在待审批阶段停止，核对文件不变和父级收到取消报告 |
+| 打包应用复验 | 在临时用户目录启动真实 `.app`，运行 `/agents` 并检查随机文件的两处行号。退出后重开同一配置，两个子任务、三次工具调用和七条回执均能还原 |
+
+下图为临时计算器项目中的实际窗口。执行型子 Agent 申请写入时，右栏标出任务来源和待批准的差异。
+
+![子 Agent 等待补丁审批，右侧显示路径和文件差异。](design/kraken-desktop-approval.png)
+
+本轮未使用线上付费模型，也未验收 Windows、Linux、Intel Mac 或公共分发。运行机制与源码对应关系见[Agent Runtime 与消息箱](14-agent-runtime.md)。

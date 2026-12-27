@@ -53,7 +53,7 @@ const help = `kraken-coder — Codex 风格 Coding Agent 教学项目（Node.js 
   --json                        stdout 输出 JSONL 事件；非交互审批自动拒绝
   --trace --debug                stderr 事件摘要 / 错误栈
 
-DemoProvider 只支持 /files、/read PATH、/search TEXT、/skill NAME、示例项目的 /fix。
+DemoProvider 支持 /agents、/files、/read PATH、/search TEXT、/skill NAME、示例项目的 /fix。
 真实自然语言编程需要配置模型。shell 可访问整台机器，cwd 不是权限边界。
 `;
 async function main(): Promise<void> {

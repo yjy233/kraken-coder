@@ -1,0 +1,163 @@
+import type { Event, Message } from '../../src/core/types.js';
+import type { AgentMail } from '../../src/runtime/types.js';
+import type { ServerFrame, SessionSnapshot } from '../../src/server/protocol.js';
+import { AgentRun, coordinationTools } from './agents.js';
+
+export interface Conversation extends SessionSnapshot {
+  answer: string;
+  reasoning: string;
+}
+
+const noDeltas = { answer: '', reasoning: '' };
+
+/** An IPC subscription begins with a full snapshot. Never combine generations. */
+export function receive(previous: Conversation | null, id: string, frame: ServerFrame): Conversation | null {
+  if (frame.type === 'snapshot') {
+    return frame.snapshot.session.id === id ? { ...frame.snapshot, ...noDeltas } : previous;
+  }
+  if (!previous || frame.sessionId !== id || previous.session.id !== id) return previous;
+  switch (frame.type) {
+    case 'jobs':
+      return { ...previous, jobs: frame.jobs };
+    case 'state':
+      return { ...previous, turn: frame.turn, inputs: frame.inputs, approvals: frame.approvals,
+        ...(frame.turn?.status === 'running' ? {} : noDeltas) };
+    case 'event': {
+      const { event } = frame;
+      if (event.type === 'model.delta') {
+        const key = event.channel === 'reasoning' ? 'reasoning' : 'answer';
+        return { ...previous, [key]: previous[key] + String(event.text ?? '') };
+      }
+      const clear = event.type === 'model.start' || event.type === 'turn.started'
+        || (event.type === 'message' && (event.message as Message)?.role === 'assistant')
+        || ['turn.completed', 'turn.cancelled', 'turn.failed'].includes(event.type);
+      return { ...previous, events: [...previous.events, event], ...(clear ? noDeltas : {}) };
+    }
+  }
+}
+
+export interface ToolItem {
+  kind: 'tool';
+  name: string;
+  args: string;
+  result?: string;
+  status: 'pending' | 'running' | 'success' | 'error' | 'unknown';
+}
+export type Item = ToolItem | AgentRun | { kind: 'user' | 'assistant' | 'reasoning' | 'notice' | 'error' | 'receipt'; text: string };
+export interface Timeline {
+  items: Item[];
+  tools: ToolItem[];
+  paths: string[];
+  uncertainPatch: boolean;
+}
+
+/** History contains turn.input and its checkpointed user message. Show a single bubble.
+ * Only files.changed confirms a successful write, and only for the most recent turn.
+ */
+export function projectTimeline(events: Event[], activeTurnId?: string): Timeline {
+  const items: Item[] = [], tools: ToolItem[] = [];
+  const calls = new Map<string, ToolItem>(), paths = new Set<string>();
+  const coordinated = new Set<ToolItem>();
+  const agentPaths = new Map<string, string>(), mailRuns = new Map<string, AgentRun>();
+  let turnId = '', run: AgentRun | undefined;
+  function agents(): AgentRun {
+    if (!run) {
+      run = new AgentRun(turnId, agentPaths);
+      run.live = !!turnId && turnId === activeTurnId;
+      items.push(run);
+      for (const item of calls.values()) if (coordinationTools.has(item.name)) coordinated.add(item);
+    }
+    return run;
+  }
+  // A queued message can be checkpointed or acknowledged on a later root turn.
+  function mailRun(mail: AgentMail): AgentRun {
+    const owner = mailRuns.get(mail.id) ?? agents();
+    mailRuns.set(mail.id, owner);
+    return owner;
+  }
+  let submitted: string | undefined, uncertainPatch = false;
+  function tool(id: string, name = 'tool'): ToolItem {
+    const known = calls.get(id);
+    if (known) return known;
+    const item: ToolItem = { kind: 'tool', name, args: '', status: 'pending' };
+    if (run && coordinationTools.has(name)) coordinated.add(item);
+    calls.set(id, item); items.push(item); tools.push(item);
+    return item;
+  }
+  function closeTurn() {
+    run?.finish();
+    for (const item of calls.values()) {
+      if (item.status === 'running' || item.status === 'pending') item.status = 'unknown';
+      if (item.name === 'apply_patch' && ['unknown', 'error'].includes(item.status)) uncertainPatch = true;
+    }
+  }
+  for (const event of events) {
+    switch (event.type) {
+      case 'turn.started':
+        closeTurn(); calls.clear(); paths.clear(); submitted = undefined; uncertainPatch = false;
+        run = undefined; turnId = String(event.turnId ?? '');
+        break;
+      case 'agent.state':
+      case 'agent.tool':
+        agents().consume(event);
+        break;
+      case 'agent.mail':
+        mailRun(event.mail as AgentMail).consume(event);
+        break;
+      case 'agent.received':
+        mailRuns.get(String(event.mailId))?.consume(event);
+        break;
+      case 'turn.input':
+        submitted = String(event.content);
+        items.push({ kind: 'user', text: submitted });
+        break;
+      case 'message': {
+        const message = event.message as Message;
+        if (message.agentMail) {
+          mailRun(message.agentMail).observe(message.agentMail);
+        } else if (message.hookFeedback) {
+          items.push({ kind: 'notice', text: message.content });
+        } else if (message.jobResult) {
+          items.push({ kind: 'receipt', text: message.content });
+        } else if (message.role === 'user') {
+          if (message.steered || message.content !== submitted) items.push({ kind: 'user', text: message.content });
+          submitted = undefined;
+        } else if (message.role === 'assistant') {
+          if (message.reasoningContent?.trim()) items.push({ kind: 'reasoning', text: message.reasoningContent });
+          if (message.content) items.push({ kind: 'assistant', text: message.content });
+          for (const call of message.toolCalls ?? []) tool(call.id, call.name).args = call.arguments;
+        } else if (message.role === 'tool' && message.toolCallId) {
+          const item = tool(message.toolCallId);
+          item.result = message.content;
+          try { item.status = JSON.parse(message.content).ok === false ? 'error' : 'success'; }
+          catch { item.status = 'unknown'; }
+        }
+        break;
+      }
+      case 'tool.start':
+      case 'tool.end':
+        tool(String(event.callId), String(event.name)).status =
+          event.type === 'tool.start' ? 'running' : event.ok ? 'success' : 'error';
+        break;
+      case 'files.changed':
+        if (Array.isArray(event.paths)) for (const path of event.paths) if (typeof path === 'string') paths.add(path);
+        break;
+      case 'turn.cancelled':
+      case 'turn.completed':
+      case 'turn.failed':
+        closeTurn();
+        if (event.type === 'turn.cancelled') items.push({ kind: 'notice', text: '已停止这一轮任务。' });
+        if (event.type === 'turn.failed') items.push({ kind: 'error', text: String(event.error || '任务失败') });
+        break;
+    }
+  }
+  if (turnId !== activeTurnId) closeTurn();
+  // Collaboration is already visible on the card. Keep the raw calls in the inspector and surface errors inline.
+  const rows = items.filter(item => item.kind !== 'tool' || !coordinated.has(item) || item.status === 'error');
+  return { items: rows, tools, paths: Array.from(paths), uncertainPatch };
+}
+
+export function pretty(text: string): string {
+  try { return JSON.stringify(JSON.parse(text), null, 2); }
+  catch { return text; }
+}

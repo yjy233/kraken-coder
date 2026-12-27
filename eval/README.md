@@ -26,6 +26,8 @@ node --import tsx eval/harness/run_shell_context.mjs --grade-run eval/runs/shell
 
 ## 当前结果
 
+如何从逐题结果找到值得优化的环节，见[用一轮 SWE-bench 失败案例优化 Harness](../docs/15-harness-badcases.md)。
+
 结果来自 2026-11-15 的已有测量，2026-11-16 整理发布；本次发布没有重新调用模型。
 
 | 基准 | 计划规模 | 已有有效结果 | 通过情况 |

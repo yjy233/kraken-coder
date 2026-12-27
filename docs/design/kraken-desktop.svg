@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="910" viewBox="0 0 1200 910" role="img" aria-labelledby="title desc">
+  <title id="title">Kraken Desktop 独立桌面端架构提案</title>
+  <desc id="desc">上方是计算器补丁审批的示意界面。沙箱渲染进程通过受限接口联系桌面主进程，主进程负责项目、凭证和进程管理，通过私有消息通道连接每个项目的 Agent 工作进程。各项目单独管理回合、工具、会话和后台任务。</desc>
+  <defs>
+    <style>
+      text { font-family: 'Helvetica Neue','PingFang SC','Hiragino Sans GB',sans-serif; fill: #182433; font-size: 18px }
+      .title { font-size: 32px; font-weight: 700; letter-spacing: -.7px }
+      .head { font-size: 22px; font-weight: 600 }
+      .bold { font-weight: 600 }
+      .small { font-size: 16px }
+      .note { fill: #54657a; font-size: 16px }
+      .blue { fill: #275ac6 }
+      .green { fill: #10755e }
+      .code { font-family: Menlo,monospace; font-size: 16px }
+      .line { fill: none; stroke: #dce2eb; stroke-width: 1.3 }
+      .icon { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round }
+      .flow { fill: none; stroke: #657a98; stroke-width: 2; marker-start: url(#arrow); marker-end: url(#arrow) }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 1 9" fill="none" stroke="#657a98" stroke-width="1.6"/>
+    </marker>
+    <g id="folder" class="icon"><path d="M2 5a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M2 10h20"/></g>
+    <g id="check" class="icon"><circle cx="10" cy="10" r="9"/><path d="m6 10 3 3 5-6"/></g>
+    <clipPath id="window"><rect x="40" y="102" width="1120" height="344" rx="18"/></clipPath>
+  </defs>
+  <rect width="1200" height="910" fill="#f6f8fc"/>
+  <rect x="40" y="30" width="46" height="46" rx="12" fill="#192636"/>
+  <path d="M55 41v24m16-23L55 56m7-6 10 15" stroke="white" stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="102" y="64" class="title">Kraken Desktop</text>
+  <text x="1158" y="60" text-anchor="end" class="note">独立桌面端架构提案　 /　 2026.12</text>
+
+  <!-- A product sketch, populated with the repository's calculator example. -->
+  <g clip-path="url(#window)">
+    <rect x="40" y="102" width="1120" height="344" fill="white"/>
+    <rect x="40" y="102" width="248" height="344" fill="#edf1f7"/>
+    <path d="M288 102v344M773 102v344M288 156h872" class="line"/>
+    <circle cx="69" cy="129" r="6.5" fill="#ef7975"/><circle cx="91" cy="129" r="6.5" fill="#efbd5b"/><circle cx="113" cy="129" r="6.5" fill="#59bc87"/>
+    <text x="62" y="184" class="note">项目与会话</text>
+    <use href="#folder" x="61" y="207" color="#45566d"/>
+    <text x="95" y="225" class="bold">buggy-calculator</text>
+    <rect x="54" y="240" width="220" height="41" rx="9" fill="#dbe7ff"/>
+    <circle cx="77" cy="260" r="5" fill="#c48013"/>
+    <text x="96" y="267" class="small blue bold">修复加法逻辑</text>
+    <text x="96" y="310" class="small">梳理测试用例</text>
+    <use href="#folder" x="61" y="338" color="#45566d"/>
+    <text x="95" y="356" class="bold">kraken-coder</text>
+    <circle cx="77" cy="393" r="5" fill="#10866c"/>
+    <text x="96" y="399" class="small">运行回归测试</text>
+    <text x="317" y="136" class="bold">修复加法逻辑</text>
+    <rect x="412" y="180" width="333" height="48" rx="16" fill="#f0f3f8"/>
+    <text x="578" y="211" text-anchor="middle" class="small">修复 add 函数，并重新运行测试。</text>
+    <use href="#check" x="317" y="254" color="#10755e"/>
+    <text x="347" y="270" class="note">已读取 calculator.js，复现了 3 个失败用例</text>
+    <text x="317" y="313">add 里用的是减号。请确认右侧补丁。</text>
+    <rect x="314" y="350" width="431" height="70" rx="15" fill="white" stroke="#b6c6de" stroke-width="1.5"/>
+    <text x="335" y="391" class="note">补充要求，或排到下一轮…</text>
+    <circle cx="711" cy="385" r="17" fill="#e9effa"/>
+    <path d="M711 392v-14m-6 6 6-6 6 6" class="icon" color="#275ac6"/>
+    <text x="800" y="136" class="bold">变更审阅</text>
+    <text x="1133" y="136" text-anchor="end" class="small" style="fill:#92590c">等待审批</text>
+    <text x="799" y="195" class="code bold">calculator.js</text>
+    <text x="800" y="236" class="code">  export function add(a, b) {</text>
+    <rect x="792" y="248" width="350" height="31" rx="4" fill="#ffeded"/>
+    <rect x="792" y="281" width="350" height="31" rx="4" fill="#e1f6eb"/>
+    <text x="800" y="269" class="code" style="fill:#a33336" xml:space="preserve">−   return a - b;</text>
+    <text x="800" y="302" class="code green" xml:space="preserve">+   return a + b;</text>
+    <text x="800" y="336" class="code">}</text>
+    <rect x="914" y="368" width="82" height="41" rx="10" fill="white" stroke="#cdd5e0"/>
+    <text x="955" y="395" class="small" text-anchor="middle">拒绝</text>
+    <rect x="1007" y="368" width="128" height="41" rx="10" fill="#275ac6"/>
+    <text x="1071" y="395" class="small" text-anchor="middle" style="fill:white">批准本次</text>
+  </g>
+  <rect x="40" y="102" width="1120" height="344" rx="18" fill="none" stroke="#cfd8e5" stroke-width="1.5"/>
+  <path d="M600 454V507" class="flow"/>
+  <text x="577" y="487" class="note" text-anchor="end">沙箱渲染进程　 ·　 仅显示与交互</text>
+  <text x="622" y="487" class="note">Preload　 ·　 白名单命令与事件</text>
+
+  <rect x="40" y="515" width="1120" height="115" rx="16" fill="#e7efff" stroke="#bbcff4" stroke-width="1.5"/>
+  <text x="67" y="562" class="head blue">桌面主进程</text>
+  <text x="67" y="595" class="note">Electron Main</text>
+  <path d="M274 538v68M565 538v68M872 538v68" stroke="#c6d6f0" stroke-width="1.5"/>
+  <text x="306" y="562" class="bold">项目管理</text>
+  <text x="306" y="595" class="note">目录选择、授权、路径去重</text>
+  <text x="597" y="562" class="bold">系统集成</text>
+  <text x="597" y="595" class="note">凭证保护、窗口、审批通知</text>
+  <text x="904" y="562" class="bold">进程管理</text>
+  <text x="904" y="595" class="note">按需启动、复用、退出</text>
+  <path d="M314 638v57" class="flow"/>
+  <path d="M886 638v57" class="flow"/>
+  <text x="600" y="672" class="note" text-anchor="middle">私有 IPC　 ·　 命令下发，状态与事件回传</text>
+
+  <g transform="translate(40 703)">
+    <rect width="548" height="166" rx="16" fill="white" stroke="#cfd8e5" stroke-width="1.5"/>
+    <text x="25" y="39" class="head">工作进程 A　 /　 buggy-calculator</text>
+    <text x="523" y="38" class="small" text-anchor="end" style="fill:#92590c">待审批</text>
+    <path d="M25 60h498" class="line"/>
+    <text x="25" y="97" class="bold blue">AgentService</text>
+    <text x="169" y="97">回合调度、审批队列、后台命令</text>
+    <text x="25" y="134" class="note">runTurn　 →　 模型与工具　 ·　 A 的项目文件、会话和任务记录</text>
+  </g>
+  <g transform="translate(612 703)">
+    <rect width="548" height="166" rx="16" fill="white" stroke="#cfd8e5" stroke-width="1.5"/>
+    <text x="25" y="39" class="head">工作进程 B　 /　 kraken-coder</text>
+    <text x="523" y="38" class="small green" text-anchor="end">测试运行中</text>
+    <path d="M25 60h498" class="line"/>
+    <text x="25" y="97" class="bold blue">AgentService</text>
+    <text x="169" y="97">回合调度、审批队列、后台命令</text>
+    <text x="25" y="134" class="note">runTurn　 →　 模型与工具　 ·　 B 的项目文件、会话和任务记录</text>
+  </g>
+</svg>

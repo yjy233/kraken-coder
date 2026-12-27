@@ -82,6 +82,19 @@ export class ShellJobs {
     return job.yielded && job.published && !job.acknowledged && job.result.on_exit === 'resume'
       && ['succeeded', 'failed', 'timed_out'].includes(job.result.status);
   }
+  /** An activity summary must never depend on historical snapshots or filesystem availability. */
+  activity(): Map<string, { jobs: number; wakePending: boolean }> {
+    const active = new Map<string, { jobs: number; wakePending: boolean }>();
+    for (const job of this.owned.values()) {
+      const running = job.result.status === 'running', pending = this.shouldResume(job);
+      if (!running && !pending) continue;
+      const state = active.get(job.session) ?? { jobs: 0, wakePending: false };
+      if (running) state.jobs++;
+      state.wakePending ||= pending;
+      active.set(job.session, state);
+    }
+    return active;
+  }
   sessionsWithPending(): string[] {
     return [...new Set([...this.owned.values()].filter(job => this.shouldResume(job)).map(job => job.session))];
   }

@@ -70,6 +70,10 @@ export class AgentClient {
   async resumeFollowUps(id) { return (await this.request(`/sessions/${encodeURIComponent(id)}/inputs/resume`, {})).turn; }
   /** @param {string} id @param {string} turnId @returns {Promise<{ok: true}>} */
   cancelTurn(id, turnId) { return this.request(`/sessions/${encodeURIComponent(id)}/turns/${encodeURIComponent(turnId)}/cancel`, {}); }
+  /** @param {string} id @param {string} turnId @param {string} agentId @param {'send'|'followup'|'interrupt'} action @param {string} [message] @returns {Promise<{ok:true}>} */
+  agentAction(id, turnId, agentId, action, message) {
+    return this.request(`/sessions/${encodeURIComponent(id)}/agents/actions`, { turnId, agentId, action, message });
+  }
   /** @param {string} id @param {string} jobId @returns {Promise<{ok: true}>} */
   cancelJob(id, jobId) { return this.request(`/sessions/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/cancel`, {}); }
   /** @param {string} id @param {string} approvalId @param {boolean} approved @param {boolean} [remember] @returns {Promise<{ok: true}>} */

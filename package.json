@@ -15,6 +15,9 @@
   "files": ["dist", "src", "web", "docs", "examples", "README.md", "LICENSE", ".env.example"],
   "scripts": {
     "dev": "tsx src/cli.ts",
+    "desktop": "npm --prefix desktop start",
+    "desktop:package": "npm --prefix desktop run package",
+    "desktop:verify": "npm --prefix desktop run typecheck && npm --prefix desktop test && npm --prefix desktop run smoke",
     "serve": "tsx src/cli.ts serve",
     "demo": "tsx src/cli.ts demo",
     "check": "tsx src/cli.ts check",

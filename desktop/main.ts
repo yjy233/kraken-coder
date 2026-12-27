@@ -1,0 +1,264 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, safeStorage, session } from 'electron'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { listChatModels } from '../src/providers/models.js'
+import { HostStore, validateEndpoint, validateSettings } from './host-store.js'
+import { checkedKey, Vault } from './vault.js'
+import { ProjectWorker } from './project-worker.js'
+import type { Activity, ActivityMap, Project, ProjectView, HostEvent, ServerFrame, Target } from './shared.js'
+
+const origin = 'kraken://app/'
+const assets: Record<string, string> = {
+  'index.html': 'text/html; charset=utf-8', 'main.js': 'text/javascript; charset=utf-8',
+  'main.css': 'text/css; charset=utf-8', 'avatar.jpg': 'image/jpeg',
+}
+protocol.registerSchemesAsPrivileged([{ scheme: 'kraken', privileges: { standard: true, secure: true } }])
+const workers = new Map<string, ProjectWorker>()
+const idle = new Map<ProjectWorker, NodeJS.Timeout>()
+const locks = new Map<string, Promise<unknown>>()
+const vault = new Vault(safeStorage)
+let store: HostStore
+let win: BrowserWindow | undefined
+let closing = false, stopped = false, promptOpen = false
+let windowGeneration = 0
+
+function emit(event: HostEvent) {
+  if (win && !win.isDestroyed()) win.webContents.send('kraken:event', event)
+}
+function summary(): ActivityMap {
+  return Object.fromEntries([...workers].map(([id, worker]) => [id, worker.activity]))
+}
+function onIdle(worker: ProjectWorker) {
+  clearTimeout(idle.get(worker))
+  idle.delete(worker)
+  if (closing || worker.tokens.size || worker.activity.length) return
+  const id = worker.project.workspaceId
+  idle.set(worker, setTimeout(() => {
+    void serial(id, async () => {
+      if (workers.get(id) === worker && !worker.tokens.size && !worker.activity.length) await worker.close(false)
+    }).catch(() => {})
+  }, 120_000))
+}
+function serial<T>(id: string, action: () => Promise<T>): Promise<T> {
+  const last = locks.get(id)
+  const next = (last ?? Promise.resolve()).catch(() => {}).then(action)
+  locks.set(id, next)
+  const clear = () => { if (locks.get(id) === next) locks.delete(id) }
+  next.then(clear, clear)
+  return next
+}
+const delegate = {
+  activity(worker: ProjectWorker, next: Activity[]) {
+    const id = worker.project.workspaceId
+    if (workers.get(id) !== worker) return
+    const old = worker.activity
+    worker.activity = next
+    onIdle(worker)
+    emit({ type: 'activity', activity: summary() })
+    if (closing || win?.isFocused() || !Notification.isSupported()) return
+    for (const item of next) {
+      if (!item.approvals || old.some(x => x.sessionId === item.sessionId && x.approvals)) continue
+      const note = new Notification({ title: 'Kraken · 等待审批', body: '有一项操作需要确认，点击查看详情。' })
+      note.on('click', () => show({ workspaceId: id, sessionId: item.sessionId }))
+      note.show()
+    }
+  },
+  frame(worker: ProjectWorker, token: string, frame: ServerFrame) {
+    if (workers.get(worker.project.workspaceId) === worker && win && !win.isDestroyed()) {
+      win.webContents.send('kraken:frame', token, frame)
+    }
+  },
+  exit(worker: ProjectWorker, unexpected: boolean) {
+    clearTimeout(idle.get(worker))
+    idle.delete(worker)
+    const id = worker.project.workspaceId
+    if (workers.get(id) !== worker) return
+    workers.delete(id)
+    if (unexpected) emit({ type: 'disconnected', workspaceId: id, message: '项目进程已中断，重新连接后请核实上次操作的结果。' })
+    emit({ type: 'activity', activity: summary() })
+  },
+}
+
+async function view(project: Project): Promise<ProjectView> {
+  const { workspaceId: id, settings } = project
+  const home = store.home(id)
+  let entry = { key: '', temporary: false }
+  if (settings.provider !== 'demo') {
+    try { entry = await vault.read(home, settings.baseUrl) }
+    catch {
+      // Allow recovery without destroying inaccessible ciphertext or sending an unauthenticated request.
+      if (workers.has(id)) throw new Error('无法读取凭证，请检查系统钥匙串')
+      return { project, sessions: [], hasKey: false, temporaryKey: false }
+    }
+    if (!entry.key && settings.provider === 'responses') return { project, sessions: [], hasKey: false, temporaryKey: false }
+  }
+  let worker = workers.get(id)
+  if (!worker) {
+    if (closing) throw new Error('正在退出')
+    store.get(id)
+    worker = new ProjectWorker(project, home, entry.key, delegate)
+    workers.set(id, worker)
+  }
+  await worker.ready
+  onIdle(worker)
+  return { project, sessions: await worker.send('sessions'), hasKey: !!entry.key, temporaryKey: entry.temporary }
+}
+
+function checkedId(id: unknown): string {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('无效的目标 ID')
+  return id
+}
+function release(token: string) {
+  for (const worker of workers.values()) if (worker.tokens.delete(token)) {
+    void worker.send('unwatch', token).catch(() => {})
+    onIdle(worker)
+  }
+}
+function detach() {
+  ++windowGeneration
+  for (const worker of workers.values()) for (const token of worker.tokens) release(token)
+}
+const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'createSession', 'extensions', 'listModels'])
+const sessionCommands = new Set(['watch', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'queueInput', 'removeInput', 'resumeFollowUps'])
+async function request(method: string, args: unknown[]) {
+  if (closing) throw new Error('应用正在退出')
+  const generation = windowGeneration
+  const [target, a, b, c] = args
+  if (method === 'bootstrap') return { projects: store.list(), activity: summary() }
+  if (method === 'unwatch') return release(checkedId(target))
+  if (method === 'chooseProject') {
+    const result = await dialog.showOpenDialog(win!, { title: '打开本地项目', properties: ['openDirectory'] })
+    if (result.canceled || !result.filePaths[0] || generation !== windowGeneration) return null
+    const project = store.add(result.filePaths[0])
+    return serial(project.workspaceId, () => view(project))
+  }
+  if (!projectCommands.has(method) && !sessionCommands.has(method)) throw new Error('未支持的操作')
+  const id = checkedId(projectCommands.has(method) ? target : (target as Target)?.workspaceId)
+  if (method === 'listModels') {
+    const endpoint = validateEndpoint(a)
+    const key = checkedKey(b) ?? (await vault.read(store.home(id), endpoint)).key
+    store.get(id)
+    return listChatModels(endpoint, key)
+  }
+  return serial(id, async () => {
+    if (generation !== windowGeneration || closing) throw new Error('窗口已关闭')
+    const worker = workers.get(id)
+    if (method === 'forgetProject') {
+      await worker?.close(false)
+      store.forget(id)
+      return
+    }
+    if (method === 'openRecent') return view(store.open(id))
+    store.get(id)
+    if (method === 'saveSettings') {
+      const settings = validateSettings(a)
+      const home = store.home(id)
+      const key = checkedKey(b)
+      if (worker?.activity.length) throw new Error('请在项目任务结束并处理待发消息后再修改设置')
+      if (settings.provider === 'responses' && !(key ?? (await vault.read(home, settings.baseUrl)).key)) {
+        throw new Error('请填写 Responses API Key')
+      }
+      if (settings.provider !== 'demo') await vault.save(home, settings.baseUrl, key)
+      await worker?.close(false)
+      return view(store.saveSettings(id, settings))
+    }
+    if (!worker) throw new Error('请打开项目设置，重新配置模型或选择离线 Demo')
+    await worker.ready
+    if (projectCommands.has(method)) return worker.send(method)
+    const sessionId = checkedId((target as Target).sessionId)
+    if (method === 'watch') {
+      const token = checkedId(a)
+      worker.tokens.add(token)
+      onIdle(worker)
+      try {
+        const first = await worker.send(method, sessionId, token)
+        if (generation !== windowGeneration) throw new Error('已切换窗口')
+        store.setLastSession(id, sessionId)
+        return first
+      } catch (error) { release(token); throw error }
+    }
+    if (method === 'agentAction') return worker.send(method, sessionId, checkedId(a), checkedId(b), c, args[4])
+    if (method === 'startTurn') return worker.send(method, sessionId, a)
+    if (method === 'resumeFollowUps') return worker.send(method, sessionId)
+    return worker.send(method, sessionId, checkedId(a), b, c)
+  })
+}
+
+function show(target?: Target) {
+  if (closing) return
+  if (win) {
+    if (win.isMinimized()) win.restore()
+    win.show(); win.focus()
+    if (target) emit({ type: 'focus', target })
+    return
+  }
+  const window = win = new BrowserWindow({
+    width: 1320, height: 850, minWidth: 860, minHeight: 570,
+    title: 'Kraken Desktop', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 },
+    backgroundColor: '#ffffff', show: false,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'), sandbox: true, nodeIntegration: false,
+      contextIsolation: true, webSecurity: true, webviewTag: false,
+    },
+  })
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.on('will-navigate', event => event.preventDefault())
+  window.webContents.on('did-start-loading', detach)
+  window.webContents.on('render-process-gone', () => { detach(); if (!closing) window.reload() })
+  window.on('closed', () => { detach(); win = undefined })
+  window.once('ready-to-show', () => window.show())
+  void window.loadURL(origin + 'index.html').then(() => { if (target) emit({ type: 'focus', target }) })
+}
+
+async function shutdown() {
+  if (closing || promptOpen) return
+  const active = [...workers.values()].filter(worker => worker.activity.length)
+  if (active.length) {
+    promptOpen = true
+    const result = await dialog.showMessageBox({
+      type: 'warning', message: '停止任务并退出 Kraken？',
+      detail: active.map(worker => worker.project.name).join('、') + ' 仍有任务或待发消息。退出将中止执行并清空待发消息。关闭窗口则可以继续运行。',
+      buttons: ['返回应用', '停止并退出'], cancelId: 0, defaultId: 0,
+    })
+    promptOpen = false
+    if (result.response !== 1) { show(); return }
+  }
+  closing = true
+  await Promise.allSettled([...locks.values()])
+  await Promise.allSettled([...workers.values()].map(worker => worker.close(true)))
+  stopped = true
+  app.quit()
+}
+
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  app.on('second-instance', () => { if (app.isReady()) show() })
+  app.on('activate', () => { if (app.isReady() && store) show() })
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !workers.size) app.quit() })
+  app.on('before-quit', event => { if (!stopped) { event.preventDefault(); void shutdown() } })
+  void app.whenReady().then(() => {
+    store = new HostStore(app.getPath('userData'))
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' },
+    ]))
+    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    session.defaultSession.setPermissionCheckHandler(() => false)
+    protocol.handle('kraken', async ({ url }) => {
+      const file = url.slice(origin.length)
+      if (!url.startsWith(origin) || !Object.hasOwn(assets, file)) return new Response(null, { status: 404 })
+      return new Response(new Uint8Array(await readFile(join(__dirname, file))), { headers: {
+        'Content-Type': assets[file]!, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "frame-ancestors 'none'",
+      } })
+    })
+    ipcMain.handle('kraken:request', async (event, method, args) => {
+      try {
+        if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
+            event.senderFrame.url !== origin + 'index.html' || typeof method !== 'string' || !Array.isArray(args)) {
+          throw new Error('无效窗口请求')
+        }
+        return { ok: true, value: await request(method, args) }
+      } catch (error) { return { ok: false, message: error instanceof Error ? error.message : '请求失败' } }
+    })
+    show()
+  }).catch(error => { dialog.showErrorBox('Kraken 启动失败', String(error)); app.quit() })
+}

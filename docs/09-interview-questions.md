@@ -132,7 +132,7 @@
 - 把这个教学版推向生产，前三个改什么？
   建议结合部署场景排序，例如 OS 沙箱、回合内上下文管理、评测和可观测性；逐项解释威胁、成本和验证。上下文超限有本项目 eval 证据，其他优先级仍需结合实际场景，不能都称为已验证瓶颈。
 - 怎么接入 MCP / 后台长任务 / 多 agent？现有 `ToolRegistry` 和事件流够不够？
-  锚点：`ToolRegistry.register` 是扩展入口；事件与消息分离（[01 架构](01-architecture.md)）提供基础，但并未实现这些能力。长任务需设计进程标识、增量输出、轮询、取消与重启恢复；多 Agent 还需处理工作区隔离、任务交接、合并冲突和额外成本。
+  锚点：`ToolRegistry.register` 是扩展入口；可对照[本地 MCP](04-tools-and-permissions.md)、[后台命令与自动续轮](10-agent-server.md#后台命令与自动续轮)和[子 Agent](14-agent-runtime.md)。追问如何处理进程退出、重复投递、工作区隔离、合并冲突和额外成本。
 - 真实模型轨迹里观察到什么？
   锚点：Kimi 把 README 当 search 目录收到 ENOTDIR 后换 read_file（工具错误恢复）；补丁格式失败重试 ≠ 功能测试失败后重新定位（假设修正）——能区分这两者是深度信号，见 [08 学习进度](08-learning-progress.md)。
 

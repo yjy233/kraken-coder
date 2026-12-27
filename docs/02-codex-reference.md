@@ -47,14 +47,14 @@ rg -n 'enum Hunk|UpdateFileChunk' codex-rs/apply-patch/src/parser.rs
 
 | 维度 | 上游中看到的工程机制 | 本项目的教学选择 |
 | --- | --- | --- |
-| 语言与入口 | Rust workspace，多个 UI/服务入口 | TypeScript 核心供 CLI 和 Agent Server 调用，Web 通过服务协议接入 |
+| 语言与入口 | Rust workspace，多个 UI/服务入口 | TypeScript 核心供 CLI 和 Agent Server 调用，Web 走 HTTP，桌面走私有 IPC |
 | 模型传输 | HTTP/WebSocket、请求重试和流式中断处理 | Responses 和 Compatible 都支持 SSE，兼容端也可返回完整 JSON，请求出错会结束本次调用 |
 | 执行隔离 | 平台原生沙箱、网络规则、审批编排 | 应用层文件路径检查，支持人工审批、自动审核及命令规则，本机 shell 以当前用户身份执行 |
 | Patch | 更宽的语法、移动文件、多种上下文定位 | 严格子集，仅 bare `@@` 和唯一完整行匹配 |
 | 历史 | 更多事件、状态索引、压缩与持久化策略 | 单个 session 一个 JSONL，独占目录锁、fsync |
 | 上下文 | 本地或远端压缩，可持久化用于恢复的上下文 | 按预算删除完整旧轮次、缩短当前回合的部分工具结果，尚无可恢复的语义摘要 |
 | 扩展 | 多种 Skill、插件、MCP、工具发现 | 工作区与插件技能、同步与异步命令 Hook、本地 stdio MCP 工具 |
-| 任务控制 | 并发输入、子 Agent、可持续运行的命令 | 每会话一个活动回合，支持 steer、follow-up 和取消，工具串行，shell 一次执行到退出或超时 |
+| 任务控制 | 并发输入、子 Agent、可持续运行的命令 | 根回合内支持[子 Agent 和消息箱](14-agent-runtime.md)、steer、follow-up 和取消。每个 Agent 串行调用工具，服务支持后台 shell |
 
 这些差异体现在行为与文档里，不能把“教学版通过了测试”理解成复现了 Codex 的全部工程保障。
 

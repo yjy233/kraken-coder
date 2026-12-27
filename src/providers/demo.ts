@@ -1,14 +1,93 @@
 import { randomUUID } from 'node:crypto';
-import type { Message, ModelReply, Provider } from '../core/types.js';
+import type { Message, ModelReply, Provider, ToolSpec } from '../core/types.js';
+import type { AgentInfo } from '../runtime/types.js';
 const call = (name: string, args: unknown): ModelReply => ({ content: '', toolCalls: [{ id: randomUUID(), name, arguments: JSON.stringify(args) }] });
 export const FIX_PATCH = '*** Begin Patch\n*** Update File: calculator.js\n@@\n export function add(a, b) {\n-  return a - b;\n+  return a + b;\n }\n*** End Patch';
+
+/** Keep bounded evidence in the child's reply, even if the raw tool result would overflow its mailbox. */
+function explorerSummary(command: string, content: string): string {
+  const { result, error } = JSON.parse(content);
+  if (!result) return '工具执行失败，' + error;
+  const suffix = [result.truncated && '结果已截断', result.skipped && '跳过 ' + result.skipped + ' 个文件'].filter(Boolean);
+  const note = suffix.length ? '（' + suffix.join('，') + '）' : '';
+  const examples = (paths: string[]) => paths.length ? '，例如 ' + paths.slice(0, 3).map(p => '`' + p.slice(0, 160).replaceAll('`', '') + '`').join('、') : '';
+  if (command === '/files' && Array.isArray(result.files)) {
+    return 'list_files 返回 ' + result.files.length + ' 个文件' + examples(result.files) + note;
+  }
+  if (command.startsWith('/search ') && Array.isArray(result.matches)) {
+    const paths = result.matches.map((hit: { path: string; line: number }) => hit.path + ':' + hit.line);
+    return 'search 搜索 ' + command.slice(8) + '，返回 ' + paths.length + ' 行匹配' + examples(paths) + note;
+  }
+  // ToolRegistry replaces an oversized JSON result with a bounded text preview.
+  return '工具输出已截断，无法确定总数。' + String(result.text ?? '').slice(0, 200);
+}
+
+/** Infer progress from tool receipts and real incoming mail. No timers or process-local demo state. */
+function agentDemo(turn: readonly Message[]): ModelReply {
+  const names = new Map(turn.flatMap(m => m.toolCalls ?? []).map(c => [c.id, c.name]));
+  const receipts = turn.filter(m => m.role === 'tool').map(m => {
+    const body = JSON.parse(m.content) as { ok: boolean; error?: string; result?: unknown };
+    return { ...body, name: names.get(m.toolCallId!) };
+  });
+  const failed = receipts.find(r => !r.ok);
+  if (failed) return { content: '协作演示停止，' + failed.name + ' 返回错误。' + failed.error };
+  const roster = receipts.find(r => r.name === 'list_agents');
+  if (!roster) return call('list_agents', {});
+  const children = receipts.filter(r => r.name === 'spawn_agent').map(r => r.result as AgentInfo);
+  if (!children.length) {
+    // Retire only finished demo agents under pressure. Their journals remain inspectable.
+    const agents: AgentInfo[] = Array.isArray(roster.result) ? roster.result : [];
+    const old = agents.filter(a => a.parentId === 'root' && a.role === 'explorer' &&
+      /^(文件清单|待办搜索)(-\d+)?$/.test(a.name) && ['completed', 'failed', 'cancelled'].includes(a.status));
+    if (agents.length > 14 && old.length && !receipts.some(r => r.name === 'close_agent')) {
+      return { content: '', toolCalls: old.slice(0, 4).map(a => ({
+        id: randomUUID(), name: 'close_agent', arguments: JSON.stringify({ target: a.id }),
+      })) };
+    }
+    const tasks = [['文件清单', '/files'], ['待办搜索', '/search TODO']] as const;
+    let suffix = '', index = 1;
+    while (tasks.some(([name]) => agents.some(a => a.name === name + suffix))) suffix = '-' + ++index;
+    return { content: '', toolCalls: tasks.map(([name, task]) => ({
+      id: randomUUID(), name: 'spawn_agent', arguments: JSON.stringify({ name: name + suffix, task, role: 'explorer' }),
+    })) };
+  }
+  const [files, search] = children;
+  if (!files?.id || !search?.id) return { content: '协作演示停止，子代理启动回执不完整。' };
+  const sent = (name: string) => receipts.some(r => r.name === name);
+  if (!sent('send_message')) {
+    return call('send_message', { target: search.id, message: '只读搜索，请在结果中保留命中文件的路径和行号。' });
+  }
+  const reports = (id: string) => turn.flatMap(m => {
+    const mail = m.agentMail;
+    return mail?.from === id && ['result', 'cancelled', 'error'].includes(mail.kind) ? [mail] : [];
+  });
+  const inventory = reports(files.id), matches = reports(search.id);
+  const problem = [...inventory, ...matches].find(m => m.kind !== 'result');
+  if (problem) return { content: '协作演示未完成，子代理未能返回结果。' + problem.text };
+  const followed = sent('followup_task');
+  if (!inventory.length || matches.length < (followed ? 2 : 1)) {
+    return call('wait_agent', { timeout_ms: 30_000 });
+  }
+  if (!followed) return call('followup_task', { target: search.id, message: '/search FIXME' });
+  return { content: [
+    '两个只读子代理已返回结果，搜索代理又完成了一次补查。',
+    '- 文件清单 · ' + inventory[0]!.text,
+    '- 首次搜索 · ' + matches[0]!.text,
+    '- 补充搜索 · ' + matches[1]!.text,
+  ].join('\n') };
+}
+
 /** 这是确定性教学脚本，不能理解任意自然语言，也不是实际模型。 */
 export class DemoProvider implements Provider {
   name = 'demo:v1';
-  async complete(messages: readonly Message[]): Promise<ModelReply> {
-    const at = messages.findLastIndex(m => m.role === 'user');
+  async complete(messages: readonly Message[], tools?: ToolSpec[]): Promise<ModelReply> {
+    const at = messages.findLastIndex(m => m.role === 'user' && !m.agentMail);
     // Demo commands are single-line; selected skills and hooks may append context underneath.
     const input = (messages[at]?.content ?? '').split(/\r?\n/, 1)[0]!, turn = messages.slice(at + 1);
+    if (input === '/agents') {
+      if (tools && !tools.some(tool => tool.name === 'spawn_agent')) return { content: '当前入口没有子代理工具，请在启用多代理的会话中运行 /agents。' };
+      return agentDemo(turn);
+    }
     const results = turn.filter(m => m.role === 'tool');
     const last = results.at(-1);
     if (last && JSON.parse(last.content).ok === false) return { content: `演示停止：${JSON.parse(last.content).error}` };
@@ -31,11 +110,14 @@ export class DemoProvider implements Provider {
       }
       return steps[results.length]?.() ?? { content: '已将 add 的减法修复为加法；修改前复现失败，修改后 node --test calculator.test.js 通过。' };
     }
+    if (last && (input === '/files' || input.startsWith('/search ')) && messages[at]?.agentInputId) {
+      return { content: explorerSummary(input, last.content) };
+    }
     if (results.length) return { content: last!.content };
     if (input.startsWith('/read ')) return call('read_file', { path: input.slice(6) });
     if (input.startsWith('/search ')) return call('search', { query: input.slice(8) });
     if (input.startsWith('/skill ')) return call('read_skill', { name: input.slice(7) });
     if (input === '/files') return call('list_files', {});
-    return { content: 'Demo 是离线脚本。使用 /files、/read PATH、/search TEXT、/skill NAME；运行 npm run demo 观察完整修复。自然语言编程请选择 responses 或 compatible Provider。' };
+    return { content: 'Demo 是离线脚本。使用 /agents 体验并行协作，或试试 /files、/read PATH、/search TEXT、/skill NAME。运行 npm run demo 观察完整修复。自然语言编程请选择 responses 或 compatible Provider。' };
   }
 }

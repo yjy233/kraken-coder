@@ -2,7 +2,7 @@
 
 Web 页面和 CLI 可以连接同一个本机 `agent-server`。服务端持有模型连接、工作区、会话、执行中的回合和审批；客户端负责显示状态、提交任务、回复审批与发送取消请求。新增 VS Code 扩展时，可以继续复用这个边界。
 
-这版提供项目自己的 **HTTP + SSE v1 协议**，不兼容 Codex 上游 app-server 协议。VS Code 扩展与桌面客户端尚未实现。
+这版提供项目自己的 **HTTP + SSE v1 协议**，不兼容 Codex 上游 app-server 协议。[独立桌面端](13-desktop-architecture.md)通过私有 IPC 接入项目进程，与 HTTP 服务复用同一个 `AgentService` 实现。各进程分别持有活动任务。VS Code 扩展尚未实现。
 
 ## 运行
 
@@ -63,9 +63,13 @@ npm run dev -- exec --server http://127.0.0.1:4317 --message '/files' --json
 flowchart LR
     Web[Web 页面] --> SDK[AgentClient]
     CLI[CLI --server] --> SDK
-    IDE[未来 VS Code / 桌面端] -.-> SDK
+    IDE[未来 VS Code 扩展] -.-> SDK
     SDK -->|HTTP 命令 / SSE 事件| Server[agent-server]
-    Server --> Core[runTurn]
+    Desktop[桌面窗口] -->|私有 IPC| Worker[项目进程]
+    Server --> Service[AgentService]
+    Worker --> Service
+    Service --> Core[runTurn]
+    Core --> Runtime[AgentRuntime · 子任务和消息箱]
     Direct[CLI 直接模式] --> Core
     Core --> Model[Provider]
     Core --> Tools[工具 / 审批策略]
@@ -78,7 +82,9 @@ flowchart LR
 | [`src/client/client.js`](../src/client/client.js) | 浏览器与 CLI 共用的 HTTP 请求和 SSE 帧解析 |
 | [`src/client/remote-turn.ts`](../src/client/remote-turn.ts) | CLI 回合等待、终端审批、取消请求 |
 | [`src/server/protocol.ts`](../src/server/protocol.ts) | 跨客户端的数据类型与协议版本 |
-| [`src/server/server.ts`](../src/server/server.ts) | 执行中的回合、审批 Promise、事件订阅与本机 HTTP 服务 |
+| [`src/server/server.ts`](../src/server/server.ts) | 本机 HTTP 路由、静态资源、来源检查和 SSE 传输 |
+| [`src/server/agent-service.ts`](../src/server/agent-service.ts) | 会话、执行中的根回合、审批等待、订阅、子任务控制和后台续轮 |
+| [`src/runtime/runtime.ts`](../src/runtime/runtime.ts) | 子树注册、并发配额、消息箱、取消与写入调度 |
 | [`src/tools/jobs.ts`](../src/tools/jobs.ts) | 按会话持有后台命令、输出游标、完成快照和待投递结果 |
 | [`src/core/agent.ts`](../src/core/agent.ts) | 指令、上下文、模型/工具循环、会话日志与回合超时 |
 
@@ -110,6 +116,7 @@ flowchart LR
 | `GET /sessions/:id/events` | — | SSE：先发送完整快照，随后发送事件与状态变化 |
 | `POST /sessions/:id/turns` | `{ "message": "..." }` | HTTP 202 与 `{ turn }`，后台开始执行 |
 | `POST /sessions/:id/turns/:turnId/cancel` | `{}` | 请求取消，最终状态通过事件流确认 |
+| `POST /sessions/:id/agents/actions` | `{ turnId, agentId, action, message? }` | 运行中的根回合支持 `send`、`followup`、`interrupt`。旧回合或其他会话的 Agent ID 返回 `409`，见[消息箱协议](14-agent-runtime.md) |
 | `POST /sessions/:id/jobs/:jobId/cancel` | `{}` | 停止本会话的运行中命令，或撤销尚待投递的退出结果。已处理或不存在返回 `409` |
 | `POST /sessions/:id/inputs` | `{ turnId, kind: "steer" \| "follow_up", message }` | 将消息加入当前回合的待发队列 |
 | `POST /sessions/:id/inputs/:inputId/remove` | `{}` | 移除还未送达的消息 |
@@ -118,7 +125,7 @@ flowchart LR
 
 `202` 只表示接受了任务，不能当作完成。回合状态为 `running`、`completed`、`cancelled` 或 `failed`。拒绝某个工具审批会作为工具结果反馈给模型；它不必然使整个回合失败。
 
-同一服务一次只运行一个模型回合，冲突提交返回 `409`。已交还句柄的后台命令可以与后续模型回合同时运行。重复审批、已经取消的审批以及已结束回合的取消请求也会返回 `409`；客户端应刷新状态，而不是继续操作旧卡片。
+同一服务一次只运行一个根回合，回合内允许多个子 Agent 并行。冲突提交返回 `409`。已交还句柄的后台命令可以与后续模型回合同时运行。重复审批、已经取消的审批以及已结束回合的取消请求也会返回 `409`；客户端应刷新状态，而不是继续操作旧卡片。
 
 ```mermaid
 sequenceDiagram
