@@ -110,13 +110,16 @@ async function smoke() {
   await click('.agent-tabs button:nth-child(2)')
   assert.equal(await run("document.querySelectorAll('.agent-mail .delivered').length"), 7)
   console.log('PASS: isolated desktop, IPC, session restore, shell, rejection, patch, two agents and seven durable receipts')
+  await require('./commands.cjs')({ run, present, click, until, send, capture })
   await require('./live-agents.cjs')({ run, present, click, until, text, send, capture, project })
+  await require('./live-browser.cjs')({ run, present, click, until, text, send, capture })
 }
 app.on('web-contents-created', (_, contents) => {
   contents.on('console-message', info => { if (info.level === 'error') console.error(info.message) })
   contents.on('did-fail-load', (_, code, description) => console.error(code, description))
 })
-app.on('will-quit', () => { fs.rmSync(root, { recursive: true, force: true }) })
+// Chromium may finish writing profile files during shutdown.
+app.on('will-quit', () => { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
 require('../build/main.cjs')
 app.whenReady().then(smoke).then(() => app.quit()).catch(async error => {
   console.error(error)

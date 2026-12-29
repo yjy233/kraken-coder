@@ -30,6 +30,7 @@ for (const mode of ['learner', 'reference'] as const) {
       if (requests.length === 1) {
         const frames = deltas.map((delta, i) => JSON.stringify({ choices: [{ delta,
           finish_reason: i === deltas.length - 1 ? 'tool_calls' : null }] }));
+        frames.push(JSON.stringify({ usage: { total_tokens: 42 }, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: 'tool_calls' }] }));
         return new Response([...frames, '[DONE]'].map(s => 'data: ' + s + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } });
       }
       return Response.json({ choices: [{ finish_reason: 'stop', message: {
@@ -60,3 +61,23 @@ for (const mode of ['learner', 'reference'] as const) {
     }
   });
 }
+
+test('DeepSeek Flash usage trailer repeats stop without emitting twice or accepting late data', async t => {
+  const events: Event[] = [];
+  const client = new CompatibleProvider({ baseUrl: modelProfiles.openrouter.baseUrl, model: 'test', timeoutMs: 1000 },
+    algorithms('reference').decodeChat, e => events.push(e));
+  let trailer: unknown = { role: 'assistant', content: '' }, finish = 'stop';
+  t.mock.method(globalThis, 'fetch', async () => new Response([
+    { choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { content: '', role: 'assistant', reasoning: null }, finish_reason: 'stop' }] },
+    { choices: [{ index: 0, delta: trailer, finish_reason: finish }], usage: { total_tokens: 42 } },
+  ].map(row => `data: ${JSON.stringify(row)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+  const run = () => client.complete([{ role: 'user', content: 'hello' }], [], new AbortController().signal);
+  assert.equal((await run()).content, 'OK');
+  assert.deepEqual(events, [{ type: 'model.delta', text: 'OK' }]);
+  for (trailer of [{ content: ' ' }, { reasoning: 'extra' }, { tool_calls: [{}] }, { reasoning_details: [{}] }]) {
+    await assert.rejects(run(), /continued after finish_reason/);
+  }
+  trailer = {}; finish = 'tool_calls';
+  await assert.rejects(run(), /continued after finish_reason/);
+});

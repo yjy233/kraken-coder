@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ActivityMap, DesktopBridge, Project, ProjectView, SessionSummary, Target } from '../shared.js';
+import type { ActivityMap, DesktopBridge, GoalState, Project, ProjectView, SessionSummary, Target } from '../shared.js';
 import { receive, type Conversation } from './session.js';
 
 export const errorText = (value: unknown) => value instanceof Error ? value.message : String(value);
@@ -11,6 +11,8 @@ export function useWorkspace() {
   const [view, setView] = useState<ProjectView>();
   const [target, setTarget] = useState<Target>();
   const [current, setCurrent] = useState<Conversation | null>(null);
+  const [goal, setGoal] = useState<GoalState | null>(null);
+  const goalVersion = useRef(0);
   const [notice, setNotice] = useState('');
   const [opening, setOpening] = useState(true);
   const [offline, setOffline] = useState(false);
@@ -30,7 +32,7 @@ export function useWorkspace() {
     subscription.current?.dispose();
     subscription.current = null;
     pending.current = new Set();
-    setTarget(undefined); setCurrent(null); setBusy([]); setOffline(false); setNotice('');
+    setGoal(null); setTarget(undefined); setCurrent(null); setBusy([]); setOffline(false); setNotice('');
   }
 
   async function refresh(workspaceId: string) {
@@ -57,6 +59,15 @@ export function useWorkspace() {
       });
       subscription.current = watch;
       await watch.ready;
+      if (version !== sequence.current) return;
+      // A goal event can arrive while the initial snapshot is in flight.
+      const revision = goalVersion.current;
+      try {
+        const data = await api.getGoal(next);
+        if (version === sequence.current && revision === goalVersion.current) setGoal(data);
+      } catch (error) {
+        if (version === sequence.current && revision === goalVersion.current) setNotice(errorText(error));
+      }
     } catch (error) {
       if (version !== sequence.current) return;
       subscription.current?.dispose(); subscription.current = null;
@@ -112,6 +123,11 @@ export function useWorkspace() {
   useEffect(() => {
     const stop = api.onHostEvent(event => {
       if (event.type === 'activity') setActivity(event.activity);
+      if (event.type === 'goal' && event.target.workspaceId === active.current?.workspaceId
+          && event.target.sessionId === active.current.sessionId) {
+        ++goalVersion.current;
+        setGoal(event.goal);
+      }
       if (event.type === 'focus') void recent(event.target.workspaceId, event.target.sessionId);
       if (event.type === 'disconnected' && event.workspaceId === active.current?.workspaceId) {
         ++sequence.current;
@@ -134,7 +150,7 @@ export function useWorkspace() {
   function edit(text: string) {
     setDrafts(old => ({ ...old, [key]: text }));
   }
-  async function act(name: string, command: (target: Target) => Promise<unknown>) {
+  async function act(name: string, command: (target: Target) => Promise<unknown>, clearDraft = false) {
     if (!target || !current || active.current !== target || opening || offline || pending.current.has(name)) return;
     const version = sequence.current;
     pending.current.add(name);
@@ -142,7 +158,7 @@ export function useWorkspace() {
     try {
       await command(target);
       // The stream might already have delivered a later turn. Never install POST results as state.
-      if (name === 'send') setDrafts(old => old[key] === draft ? { ...old, [key]: '' } : old);
+      if (name === 'send' || clearDraft) setDrafts(old => old[key] === draft ? { ...old, [key]: '' } : old);
     } catch (error) {
       if (version !== sequence.current) return;
       const message = errorText(error);
@@ -162,10 +178,31 @@ export function useWorkspace() {
       ? api.queueInput(target, turn.id, followUp ? 'follow_up' : 'steer', text)
       : api.startTurn(target, text));
   }
+  function manageSession(action: 'archiveSession' | 'restoreSession' | 'deleteSession', session: SessionSummary) {
+    if (!target || opening || offline) return;
+    const { workspaceId } = target;
+    const change = async () => {
+      await api[action]({ workspaceId, sessionId: session.id });
+      if (action !== 'restoreSession') setDrafts(old => {
+        const next = { ...old };
+        delete next[workspaceId + '/' + session.id];
+        return next;
+      });
+    };
+    // Keep the current transcript and its scroll position when removing a different session.
+    if (action !== 'restoreSession' && target.sessionId !== session.id) {
+      return act('manage', async () => { await change(); await refresh(workspaceId); });
+    }
+    return open(async () => {
+      await change();
+      if (active.current === target) release();
+      return api.openRecent(workspaceId);
+    }, action === 'restoreSession' ? session.id : undefined);
+  }
   const switchSession = (session: SessionSummary) => {
     if (view && !opening) void select({ workspaceId: view.project.workspaceId, sessionId: session.id });
   };
-  return { projects, activity, view, target, current, offline, notice, opening, busy, draft, key,
+  return { projects, activity, view, target, current, goal, manageSession, offline, notice, opening, busy, draft, key,
     choose, recent, create, forget, switchSession, edit, act, send, setNotice,
     saved: (next: ProjectView) => open(async () => next, target?.sessionId) };
 }

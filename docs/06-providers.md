@@ -14,6 +14,10 @@ Demo 不理解一般自然语言。它支持 `/files`、`/read PATH`、`/search 
 
 ## 火山方舟和 OpenRouter
 
+桌面端输入 `/model`，选择 OpenRouter，填入密钥并保存。首次选择时预填 `deepseek/deepseek-v4.1-flash-1214`，可更换模型。CLI 和 Web 使用 `KRAKEN_MODEL_PROVIDER=openrouter` 时，显式选择或已保存的型号优先。平台专用密钥和已绑定该地址的旧密钥优先于 `OPENROUTER_API_KEY`。桌面端独立保管密钥，不读取项目 `.env`。
+
+部分 OpenRouter 流会在结束后再返回带用量的空 `choice`，重复 `stop` 或 `tool_calls`。解析器接收这种空帧并继续等 `[DONE]`。如果出现新增正文、推理、工具片段或冲突的结束原因，本轮失败，未通过校验的工具不会执行。
+
 点击 Web 输入框下方的模型名，选择服务商。首次配置时输入该平台的 API Key，点击「读取模型」，从列表中选择模型或手动输入 ID，保存后从下一轮起生效。同一平台的模型共用这把 Key。服务为每个平台记住上次使用的模型，两家预设可以在同一会话中切换，历史对话文本和工具结果会发送给新选的平台。
 
 列表由服务端从平台的 `GET /models` 获取。火山普通按量端点也可手填已开通的 `ep-…` 推理接入点。列表中的模型仍受账号开通范围、额度及工具调用能力限制。[火山方舟模型列表](https://console.volcengine.com/ark/region%3Acn-beijing/docs/models-api) · [OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models)

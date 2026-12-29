@@ -7,7 +7,7 @@ import type { Emit, LoopRuntime, Message, Provider } from './types.js';
 import { errorText } from './validation.js';
 import { algorithms } from '../learning/index.js';
 import { Workspace } from '../tools/workspace.js';
-import { ToolRegistry, type Approve } from '../tools/registry.js';
+import { ToolRegistry, type Approve, type Tool } from '../tools/registry.js';
 import { registerBuiltins } from '../tools/builtins.js';
 import { Instructions, systemPrompt } from '../context/instructions.js';
 import { loadExtensionCatalog } from '../extensions/catalog.js';
@@ -30,6 +30,8 @@ export interface AgentOptions {
   apiKey?: string | null;
   /** Disable both lookup and creation of machine-wide command grants. */
   disableCommandRules?: boolean;
+  /** Host capabilities are scoped to the root session and never inherited by children. */
+  hostTools?: (sessionId: string) => Tool[];
   takeSteering?: LoopRuntime['takeSteering'];
   /** Root host can route live UI actions without granting access to other sessions. */
   onRuntime?(runtime: AgentRuntime | undefined): void;
@@ -187,6 +189,7 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     });
     registerBuiltins(registry, workspace, alg, instructions, skills, emit, options.jobTools);
     registerAgentTools(registry, tree.control(agentId));
+    if (!child) for (const tool of options.hostTools?.(options.session) ?? []) registry.register(tool);
     mcp = registerPluginMcp(registry, catalog.plugins, emit);
     const permissionModes = { 'read-only': 'plan', ask: 'default', 'auto-review': 'default', 'workspace-write': 'acceptEdits', 'full-auto': 'bypassPermissions' };
     hooks = await createHookRunner(catalog.plugins, config.hookFiles ?? [], {

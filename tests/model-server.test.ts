@@ -10,7 +10,7 @@ import { modelProfiles, type ModelProvider } from '../src/providers/profiles.js'
 import { startAgentServer } from '../src/server/server.js';
 
 async function fixture(t: TestContext, startup: 'demo' | 'legacy' = 'demo') {
-  const keys = ['KRAKEN_API_KEY', 'KRAKEN_BASE_URL', 'KRAKEN_MODEL', 'KRAKEN_MODEL_PROVIDER',
+  const keys = ['OPENROUTER_API_KEY', 'KRAKEN_API_KEY', 'KRAKEN_BASE_URL', 'KRAKEN_MODEL', 'KRAKEN_MODEL_PROVIDER',
     ...Object.values(modelProfiles).flatMap(p => [p.keyEnv, p.modelEnv])];
   const before = keys.map(key => [key, process.env[key]] as const);
   keys.forEach(key => delete process.env[key]);

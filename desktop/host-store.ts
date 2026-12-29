@@ -185,6 +185,13 @@ export class HostStore {
     return project(updated)
   }
 
+  clearLastSession(workspaceId: string, sessionId: string): void {
+    const item = this.entry(workspaceId)
+    if (item.lastSession === sessionId) {
+      this.save(this.entries.map(row => row === item ? { ...item, lastSession: undefined } : row))
+    }
+  }
+
   setLastSession(workspaceId: string, sessionId: string): void {
     const item = this.entry(workspaceId)
     if (!validSession(sessionId)) throw new Error('无效的会话 ID')

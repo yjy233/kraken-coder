@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { Server } from 'node:net';
 import os, { tmpdir } from 'node:os';
@@ -8,6 +8,8 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { defaults } from '../src/config.js';
 import type { Provider } from '../src/core/types.js';
+import { SessionStore } from '../src/session/store.js';
+import { ShellJobs } from '../src/tools/jobs.js';
 import { rememberCommandRule } from '../src/permissions/command-rules.js';
 import { createAgentService, type AgentService, type AgentServiceOptions, type SessionActivity } from '../src/server/agent-service.js';
 import type { ServerFrame } from '../src/server/protocol.js';
@@ -146,11 +148,15 @@ test('one workspace owns each turn, paused inputs prevent disposal, shutdown rel
   await assert.rejects(service.startTurn(other.id, 'blocked'), { status: 409, code: 'turn_busy' });
   await assert.rejects(service.approve(other.id, request.id, true), { code: 'stale_approval' });
   await assert.rejects(service.queueInput(id, accepted.id, 'unknown', 'hello'), { code: 'invalid_input_kind' });
+  await assert.rejects(service.archiveSession(id), { code: 'session_busy' });
+  await assert.rejects(service.deleteSession(id), { code: 'session_busy' });
   const queued = await service.queueInput(id, accepted.id, 'follow_up', 'next');
   await service.cancelTurn(id, accepted.id);
   await until(() => service.activity()[0]?.running === false);
   assert.deepEqual(service.activity(), [{ sessionId: id, running: false, approvals: 0, inputs: 1, jobs: 0, wakePending: false }]);
   assert.deepEqual((await service.session(id)).inputs, [queued]);
+  await assert.rejects(service.archiveSession(id), { code: 'session_busy' });
+  await assert.rejects(service.deleteSession(id), { code: 'session_busy' });
   await assert.rejects(service.approve(id, request.id, true), { code: 'stale_approval' });
   const next = await service.resumeFollowUps(id);
   assert.notEqual(next.id, accepted.id);
@@ -171,20 +177,29 @@ test('activity tracks running commands and pending wakes without any session sub
     return { content: '', toolCalls: [{ id: 'job', name: 'shell',
       arguments: JSON.stringify({ command, yield_ms: 0, timeout_ms: 20_000, on_exit: 'resume' }) }] };
   } };
-  const { service, workspace, id, activity } = await setup(t, { provider, config: { ...defaults, approval: 'full-auto' }, allowShell: true });
+  const { service, workspace, id, activity, options } = await setup(t, { provider, config: { ...defaults, approval: 'full-auto' }, allowShell: true });
   const other = await service.createSession();
   await service.startTurn(id, 'start');
   await until(() => service.activity()[0]?.jobs === 1 && !service.activity()[0]?.running);
+  await assert.rejects(service.deleteSession(id), { code: 'session_busy' });
   const held = await service.startTurn(other.id, 'hold workspace');
   await writeFile(join(workspace, 'release'), '');
   await until(() => service.activity().some(row => row.sessionId === id && row.wakePending && !row.jobs));
   assert.ok(activity.some(rows => rows.some(row => row.sessionId === id && row.wakePending)));
+  await assert.rejects(service.archiveSession(id), { code: 'session_busy' });
   await service.cancelTurn(other.id, held.id);
   await until(() => !service.activity().length);
   const finished = await service.session(id);
   assert.equal(finished.jobs?.[0]?.status, 'succeeded');
   assert.equal(finished.events.filter(e => e.type === 'turn.started' && e.trigger === 'job').length, 1);
   assert.equal(finished.events.findLast(e => e.type === 'turn.completed')?.answer, 'resumed');
+  await service.archiveSession(id);
+  await service.restoreSession(id);
+  assert.deepEqual((await service.session(id)).jobs, finished.jobs);
+  const history = new ShellJobs(workspace, options.home, () => {});
+  assert.equal(history.list(id).length, 1);
+  await service.deleteSession(id);
+  assert.deepEqual(history.list(id), []);
   assert.deepEqual(activity.at(-1), []);
 });
 
@@ -233,4 +248,69 @@ test('isolated budget discovery, model calls and auto-review use only the endpoi
     assert.doesNotMatch(JSON.stringify([frames, snapshot, journal]), /ambient-key|host-key/);
     assert.equal(await readFile(join(workspace, 'note.txt'), 'utf8'), 'before\n');
   }
+});
+
+test('archive survives restart, excludes stale sends and restores the exact journal; deletion removes only owned data', async t => {
+  const { service, id, workspace, options } = await setup(t);
+  const second = await service.createSession();
+  await writeFile(join(workspace, 'notes.md'), 'TODO check this');
+  await service.startTurn(id, '/agents');
+  await until(() => !service.activity().length);
+  const before = await service.session(id);
+  assert.equal(before.turn?.status, 'completed');
+  const children = join(options.home, 'agents', id);
+  await access(children);
+  const goal = join(options.home, 'goals', id + '.json');
+  await mkdir(join(options.home, 'goals'), { recursive: true });
+  await writeFile(goal, '{}');
+  await service.archiveSession(id);
+  assert.deepEqual(await service.sessions(), [second]);
+  assert.deepEqual(await service.archives(), [before.session]);
+  await assert.rejects(service.startTurn(id, 'stale client'), { code: 'unknown_session' });
+  assert.throws(() => SessionStore.open(options.home, { id, workspace, provider: 'demo:v1' }), /archived/);
+  await service.close();
+
+  const next = await createAgentService(options);
+  t.after(() => next.close());
+  assert.deepEqual(await next.archives(), [before.session]);
+  await next.restoreSession(id);
+  assert.deepEqual(await next.session(id), before);
+  assert.deepEqual(await next.archives(), []);
+  await next.archiveSession(id);
+  await next.deleteSession(id);
+  await assert.rejects(access(children), { code: 'ENOENT' });
+  await assert.rejects(access(goal), { code: 'ENOENT' });
+  await assert.rejects(next.restoreSession(id));
+  assert.deepEqual(await next.archives(), []);
+  assert.deepEqual(await next.sessions(), [second]);
+  await next.deleteSession(second.id);
+  assert.deepEqual(await next.sessions(), []);
+  assert.equal(await readFile(join(workspace, 'notes.md'), 'utf8'), 'TODO check this');
+});
+
+test('session mutations respect writer locks, ownership, journal identity and storage boundaries', async t => {
+  const { service, id, workspace, options: { home } } = await setup(t);
+  const lock = SessionStore.open(home, { id, workspace, provider: 'demo:v1' });
+  try {
+    await assert.rejects(service.archiveSession(id), /locked/);
+    await assert.rejects(service.deleteSession(id), /locked/);
+  } finally { lock.close(); }
+  for (const invalid of ['..', '../sessions', 'x/y', '', 'x'.repeat(81)]) {
+    await assert.rejects(service.deleteSession(invalid), { code: 'invalid_session' });
+  }
+  SessionStore.open(home, { id: 'other', workspace, provider: 'foreign-provider' }).close();
+  SessionStore.open(home, { id: 'foreign', workspace: workspace + '-other', provider: 'demo:v1' }).close();
+  const journal = await readFile(join(home, 'sessions', id + '.jsonl'));
+  await writeFile(join(home, 'sessions', 'alias.jsonl'), journal);
+  for (const target of ['other', 'foreign', 'alias']) {
+    await assert.rejects(service.deleteSession(target), /different workspace/);
+    await assert.rejects(service.archiveSession(target), /different workspace/);
+  }
+  const sentinel = join(workspace, id);
+  await mkdir(sentinel);
+  await writeFile(join(sentinel, 'keep'), 'untouched');
+  await symlink(workspace, join(home, 'agents'), 'dir');
+  await assert.rejects(service.deleteSession(id), /Invalid session storage/);
+  assert.equal(await readFile(join(sentinel, 'keep'), 'utf8'), 'untouched');
+  assert.equal((await service.session(id)).session.id, id);
 });

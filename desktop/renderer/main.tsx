@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
-  Keyboard, Layers3, ListEnd, LoaderCircle, MessageCircle, Monitor, PanelLeft, PanelRight,
-  Plus, RotateCw, Search, Settings2, ShieldCheck, Sparkles, Square, SquarePen, Terminal, Workflow, X,
+  Archive, ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
+  Globe, Keyboard, Layers3, ListEnd, LoaderCircle, MessageCircle, Monitor, PanelLeft, PanelRight,
+  Plus, RotateCw, Search, Settings2, ShieldCheck, Slash, Sparkles, Square, SquarePen, Terminal, Workflow, X,
 } from 'lucide-react';
-import type { Activity, Project } from '../shared.js';
+import type { Activity, Project, SessionSummary } from '../shared.js';
 import { useWorkspace, type Workspace } from './useWorkspace.js';
 import { projectTimeline } from './session.js';
 import { Inspector, Transcript } from './Conversation.js';
 import { Dialog, permissions, SettingsDialog } from './Settings.js';
+import { Browser } from './Browser.js';
+import { useCommandInput, type CommandActions } from './CommandInput.js';
+import { commands } from './commands.js';
+import { GoalBar } from './GoalBar.js';
+import { ArchivesDialog, DeleteDialog, SessionMenu } from './SessionActions.js';
 import './main.css';
 
 function ActivityDot({ activity }: { activity?: Activity }) {
@@ -28,9 +33,10 @@ function when(timestamp: string) {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-type Modal = 'settings' | 'keys' | 'search' | 'forget' | null;
+type Modal = 'settings' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | null;
 
-function Sidebar({ workspace: w, hide, show }: {
+function Sidebar({ workspace: w, hide, show, remove }: {
+  remove: (session: SessionSummary) => void;
   workspace: Workspace; hide: () => void; show: (modal: Modal, project?: Project) => void;
 }) {
   const [collapsed, setCollapsed] = useState('');
@@ -41,6 +47,7 @@ function Sidebar({ workspace: w, hide, show }: {
       {selected && <button disabled={w.opening} onClick={() => void w.create()}><SquarePen />新建会话<kbd>⌘N</kbd></button>}
       <button disabled={w.opening} onClick={() => void w.choose()}><FolderOpen />打开项目<kbd>⌘O</kbd></button>
       {!!w.projects.length && <button onClick={() => show('search')}><Search />搜索<kbd>⌘K</kbd></button>}
+      {selected && <button disabled={w.opening || w.offline} onClick={() => show('archives')}><Archive />已归档会话</button>}
     </nav>
     <div className="side-caption">最近项目{!!w.projects.length && <button className="icon" disabled={w.opening} aria-label="添加项目"
       onClick={() => void w.choose()}><FolderPlus /></button>}</div>
@@ -67,11 +74,15 @@ function Sidebar({ workspace: w, hide, show }: {
               disabled={w.opening} onClick={() => show('forget', project)}><X /></button>
           </div>
           {expanded && <div className="sessions">
-            {w.view?.sessions.map(session => <button key={session.id} title={session.title} disabled={w.opening}
-              aria-current={w.target?.sessionId === session.id ? 'page' : undefined} onClick={() => w.switchSession(session)}>
-              <ActivityDot activity={activities.find(item => item.sessionId === session.id)} />
-              <span className="ellipsis">{session.title}</span><time>{when(session.updatedAt)}</time>
-            </button>)}
+            {w.view?.sessions.map(session => <div key={session.id} className="session-row"
+              onContextMenu={event => { event.preventDefault(); event.currentTarget.querySelector<HTMLButtonElement>('.session-more')?.click(); }}>
+              <button className="session-select" title={session.title} disabled={w.opening}
+                aria-current={w.target?.sessionId === session.id ? 'page' : undefined} onClick={() => w.switchSession(session)}>
+                <ActivityDot activity={activities.find(item => item.sessionId === session.id)} />
+                <span className="ellipsis">{session.title}</span><time>{when(session.updatedAt)}</time>
+              </button>
+              <SessionMenu workspace={w} session={session} remove={remove} />
+            </div>)}
           </div>}
         </section>;
       })}
@@ -109,25 +120,20 @@ function Welcome({ workspace: w }: { workspace: Workspace }) {
   </div>;
 }
 
-function Composer({ workspace: w, empty, settings, review }: {
-  workspace: Workspace; empty: boolean; settings: () => void; review: () => void;
-}) {
-  const input = useRef<HTMLTextAreaElement>(null);
+function Composer({ workspace: w, empty, actions }: { workspace: Workspace; empty: boolean; actions: CommandActions }) {
   const current = w.current!;
   const { project } = w.view!, config = project.settings;
   const demo = config.provider === 'demo', running = current.turn?.status === 'running';
   const disabled = w.offline || w.opening, sending = w.busy.includes('send'), stopping = w.busy.includes('stop');
-  const canSend = !disabled && !sending && !stopping && !!w.draft.trim();
-  const other = w.activity[project.workspaceId]?.find(item => item.running && item.sessionId !== current.session.id);
-  function fill(text: string) { w.edit(text); input.current?.focus(); }
-  useEffect(() => { if (!disabled) input.current?.focus(); }, [w.key, disabled]);
+  const { settings, review } = actions;
+  const { field, canSend, fill, other, submit, stop, local } = useCommandInput(w, actions);
   return <div className="column composer-area">
     {empty && <div className="intro">
       <img src="./avatar.jpg" alt="" />
       <h1>今天想做点什么？</h1>
       <span className="row ellipsis" title={project.path}><Folder />{project.name}</span>
     </div>}
-    {!w.offline && !!current.approvals.length && <button className="callout" onClick={review}>
+    {!w.offline && !!current.approvals.length && <button className="callout" onClick={current.approvals[0].name === 'browser' ? actions.browser : review}>
       <CircleAlert />{current.approvals.length} 项操作等待审批<span>查看详情</span><ChevronRight />
     </button>}
     {other && <button className="callout" onClick={() => void w.recent(project.workspaceId, other.sessionId)}>
@@ -143,33 +149,30 @@ function Composer({ workspace: w, empty, settings, review }: {
       {!running && current.inputs.some(item => item.kind === 'follow_up') && <button className="small" disabled={disabled || w.busy.includes('resume')}
         onClick={() => void w.act('resume', target => window.kraken.resumeFollowUps(target))}>继续队列</button>}
     </div>}
+    {w.goal && <GoalBar workspace={w} goal={w.goal} />}
     <div className="compose">
-      <textarea ref={input} rows={2} maxLength={32000} aria-label="任务输入框" value={w.draft}
-        onChange={event => w.edit(event.target.value)}
-        onKeyDown={event => {
-          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-          event.preventDefault();
-          if (canSend && !other) w.send(running && (event.metaKey || event.ctrlKey));
-        }}
-        placeholder={running ? '调整当前任务，或排到下一轮…' : demo ? '输入离线指令，如 /files 或 /read README.md' : '描述一个任务，或问一个代码问题…'} />
+      {field}
       <div className="compose-actions">
+        {!w.draft && <button className="slash-trigger" onClick={() => fill('/')} aria-label="斜杠命令" title="查看命令  /"><Slash /></button>}
         <button onClick={settings} title="选择模型" className="model">
           {demo ? <Terminal /> : <Sparkles />}<span className="ellipsis">{demo ? '离线 Demo' : config.model}</span><ChevronDown />
         </button>
         <button onClick={settings} title="工具权限" className="policy"><ShieldCheck /><span>{permissions[config.approval]}</span><ChevronDown /></button>
         <span className="spacer" />
         {running && <>
-          <button className="small follow-up" aria-label="排到下一轮" disabled={!canSend} title="排到下一轮  ⌘↵" onClick={() => w.send(true)}><ListEnd /><span>排到下一轮</span></button>
+          {!local && <button className="small follow-up" aria-label="排到下一轮" disabled={!canSend} title="排到下一轮  ⌘↵" onClick={() => submit(true)}><ListEnd /><span>排到下一轮</span></button>}
           <button className="circle stop" aria-label="停止任务" title="停止任务" disabled={disabled || stopping}
-            onClick={() => void w.act('stop', target => window.kraken.cancelTurn(target, current.turn!.id))}><Square fill="currentColor" /></button>
+            onClick={() => stop()}><Square fill="currentColor" /></button>
         </>}
         {(!running || !!w.draft.trim()) && <button className="circle send" aria-label={running ? '调整当前任务' : '发送'}
-          title={running ? '调整当前任务  ↵' : '发送  ↵'} disabled={!canSend || !!other} onClick={() => w.send()}>
+          title={running ? '调整当前任务  ↵' : '发送  ↵'} disabled={!canSend} onClick={() => submit()}>
           {sending ? <LoaderCircle className="spin" /> : <ArrowUp />}
         </button>}
       </div>
     </div>
-    {empty ? <div className="suggestions">
+    {local?.name === '/goal' ? <div className="compose-foot goal-hint">
+      {demo ? '输入离线指令作为目标，如 /goal /files' : '输入目标，每次启动或继续最多运行 5 轮。可随时暂停。'}
+    </div> : empty ? <div className="suggestions">
       {demo ? <>
         <button onClick={() => fill('/agents')}><Workflow />并行子任务<code>/agents</code></button>
         <button onClick={() => fill('/files')}><Layers3 />列出文件<code>/files</code></button>
@@ -188,19 +191,28 @@ function Composer({ workspace: w, empty, settings, review }: {
 
 function App() {
   const w = useWorkspace();
-  const [sidebar, setSidebar] = useState(true), [review, setReview] = useState(false);
+  const [sidebar, setSidebar] = useState(true);
+  const [pane, setPane] = useState<'review' | 'browser' | null>(null);
+  const [deleting, setDeleting] = useState<SessionSummary>();
   const [modal, setModal] = useState<Modal>(null);
   const [remove, setRemove] = useState<Project>();
   const [search, setSearch] = useState('');
   const activeTurnId = !w.offline && w.current?.turn?.status === 'running' ? w.current.turn.id : undefined;
   const timeline = useMemo(() => projectTimeline(w.current?.events ?? [], activeTurnId), [w.current?.events, activeTurnId]);
   const project = w.view?.project;
-  const approval = w.current?.approvals[0]?.id;
+  const approval = w.current?.approvals[0];
+  const approvalPane = approval?.name === 'browser' ? 'browser' : 'review';
   const empty = !timeline.items.length && !w.current?.turn;
   const close = () => setModal(null);
   function show(value: Modal, project?: Project) { setRemove(project); setSearch(''); setModal(value); }
   const settings = () => show('settings');
-  useEffect(() => { if (approval) setReview(true); }, [approval]);
+  const askDelete = (session: SessionSummary) => { setDeleting(session); show('delete'); };
+  const toggleReview = () => setPane(old => old === 'review' ? null : 'review');
+  useEffect(() => { if (approval) setPane(approvalPane); }, [approval?.id, approvalPane]);
+  useEffect(() => window.kraken.onHostEvent(event => {
+    if (event.type === 'browser-open' && event.target.workspaceId === w.target?.workspaceId &&
+        event.target.sessionId === w.target.sessionId) setPane('browser');
+  }), [w.key]);
   useEffect(() => { setModal(null); }, [w.key]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -211,7 +223,7 @@ function App() {
       else if (key === 'k') show('search');
       else if (key === 'b') setSidebar(value => !value);
       else if (key === ',' && project) settings();
-      else if (key === 'j' && project) setReview(value => !value);
+      else if (key === 'j' && project) toggleReview();
       else return;
       event.preventDefault();
     }
@@ -222,9 +234,10 @@ function App() {
   const sessions = w.view?.sessions.filter(s => matches(s.title)) ?? [];
   const projects = w.projects.filter(p => matches(p.name) || matches(p.path));
   const title = w.view?.sessions.find(s => s.id === w.target?.sessionId)?.title ?? '新会话';
-  const inspecting = !!project && review;
-  return <div className={'layout' + (inspecting ? ' inspecting' : '')}>
-    {sidebar && <Sidebar workspace={w} hide={() => setSidebar(false)} show={show} />}
+  const inspecting = !!project && pane === 'review';
+  const browsing = !!w.current && pane === 'browser';
+  return <div className={'layout' + (inspecting || browsing ? ' inspecting' : '')}>
+    {sidebar && <Sidebar workspace={w} hide={() => setSidebar(false)} show={show} remove={askDelete} />}
     <main>
       <header className={sidebar ? '' : 'reserve'}>
         {!sidebar && <button className="icon" title="展开侧栏  ⌘B" aria-label="展开侧栏" onClick={() => setSidebar(true)}><PanelLeft /></button>}
@@ -235,20 +248,33 @@ function App() {
           {w.offline && <button className="small" onClick={() => void w.recent(project.workspaceId, w.target?.sessionId)}><RotateCw />重新连接</button>}
           {!sidebar && <button className="icon" aria-label="新建会话" onClick={() => void w.create()}><SquarePen /></button>}
           <button className="icon" aria-label="项目设置" title="项目设置  ⌘," onClick={settings}><Settings2 /></button>
-          <button className="icon" aria-label="变更审阅" title="变更审阅  ⌘J" aria-pressed={inspecting} onClick={() => setReview(!review)}><PanelRight /></button>
+          <button className="icon" aria-label="浏览器" title="浏览器" aria-pressed={browsing} disabled={!w.target}
+            onClick={() => setPane(browsing ? null : 'browser')}><Globe /></button>
+          <button className="icon" aria-label="变更审阅" title="变更审阅  ⌘J" aria-pressed={inspecting} onClick={toggleReview}><PanelRight /></button>
         </> : <strong>Kraken</strong>}
       </header>
       {w.notice && <div className="notice"><CircleAlert /><span>{w.notice}</span><button className="icon" aria-label="关闭提示" onClick={() => w.setNotice('')}><X /></button></div>}
       {!project && !w.opening ? <Welcome workspace={w} /> : w.current && project ? <div className={'workspace' + (empty ? ' empty' : '')}>
         {!empty && <Transcript key={w.key} workspace={w} timeline={timeline} />}
-        <Composer workspace={w} empty={empty} settings={settings} review={() => setReview(true)} />
+        <Composer key={w.key} workspace={w} empty={empty} actions={{
+          settings, review: () => setPane('review'), browser: () => setPane('browser'), archives: () => show('archives'),
+          remove: askDelete, help: () => show('help'),
+        }} />
       </div> : <div className="loading">{w.opening || w.target && !w.offline ? <LoaderCircle className="spin" /> :
         <button className="secondary" onClick={() => project && void w.recent(project.workspaceId)}>重新打开项目</button>}</div>}
     </main>
-    {inspecting && <Inspector key={w.key} workspace={w} timeline={timeline} close={() => setReview(false)} />}
+    {inspecting && <Inspector key={w.key} workspace={w} timeline={timeline} close={() => setPane(null)} />}
+    {browsing && w.target && <Browser key={w.key} workspace={w} target={w.target} hidden={!!modal} close={() => setPane(null)} />}
+    {modal === 'delete' && deleting && <DeleteDialog session={deleting} workspace={w} close={close} />}
+    {modal === 'archives' && w.view && <ArchivesDialog workspace={w} close={close} remove={askDelete} />}
+    {modal === 'help' && project && <Dialog title="斜杠命令" close={close}>
+      <p>在输入框中键入 /，使用 ↑ ↓ 选择，Tab 补全，Enter 确认。</p>
+      <div className="shortcuts command-help">{commands(project.settings.provider === 'demo').map(([name, description]) =>
+        <div className="row" key={name}><code>{name}</code>{description}</div>)}</div>
+    </Dialog>}
     {modal === 'settings' && w.view && <SettingsDialog view={w.view} saved={w.saved} close={close} />}
     {modal === 'keys' && <Dialog title="快捷键" close={close}>
-      <div className="shortcuts">{[['打开本地项目','⌘O'],['新建会话','⌘N'],['搜索项目与会话','⌘K'],['显示或隐藏侧栏','⌘B'],['变更审阅','⌘J'],['项目设置','⌘,'],['发送或调整当前任务','↵'],['排到下一轮','⌘↵'],['输入换行','⇧↵']].map(([label, key]) =>
+      <div className="shortcuts">{[['打开本地项目','⌘O'],['新建会话','⌘N'],['搜索项目与会话','⌘K'],['显示或隐藏侧栏','⌘B'],['变更审阅','⌘J'],['项目设置','⌘,'],['发送或调整当前任务','↵'],['排到下一轮','⌘↵'],['输入换行','⇧↵'],['查看斜杠命令','/']].map(([label, key]) =>
         <div className="row" key={key}>{label}<kbd>{key}</kbd></div>)}</div>
     </Dialog>}
     {modal === 'search' && <Dialog title="搜索项目与会话" close={close}>

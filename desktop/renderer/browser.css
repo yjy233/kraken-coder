@@ -1,0 +1,30 @@
+.browser-pane {
+  display: flex; flex-direction: column; flex: 0 0 clamp(350px, 38vw, 720px);
+  min-width: 0; background: #fff; border-left: 1px solid var(--line);
+}
+.browser-pane .pane-head { gap: 9px; }
+.browser-pane .pane-head strong { flex: 1; }
+.browser-pane .pane-head > svg { color: var(--muted); }
+.browser-activity {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px;
+  border-radius: 7px; background: #edf3ff; color: var(--blue); font-size: 12px;
+}
+.browser-toolbar { display: flex; align-items: center; padding: 0 12px 10px 8px; border-bottom: 1px solid var(--line); }
+.browser-address { display: flex; flex: 1; min-width: 0; margin-left: 5px; align-items: center; background: var(--soft); border-radius: 9px; }
+.browser-address:focus-within { box-shadow: inset 0 0 0 1.5px #91adee; }
+.browser-pane .browser-address input[type=text] { flex: 1; width: 0; min-width: 0; padding: 7px 0 7px 11px; border: 0; font-size: 12px; background: transparent; outline: none; }
+.browser-slot { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.browser-error { color: var(--red); margin: 9px 14px; font-size: 12px; overflow-wrap: anywhere; }
+.browser-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); }
+.browser-empty > svg { width: 38px; height: 38px; stroke-width: 1.2; color: #8b96a7; }
+.browser-empty strong { margin: 16px 0 5px; color: var(--text); font-size: 16px; }
+.browser-empty p { max-width: 240px; font-size: 13px; text-align: center; }
+.browser-empty small { margin-top: 18px; color: #818997; }
+@media (max-width: 1050px) { .browser-pane { flex-basis: 330px; } }
+.browser-pane > .approval {
+  flex: none; padding: 12px 16px; border-top: 1px solid #ebdfc9;
+  background: #fffcf7; font-size: 13px; overflow-wrap: anywhere;
+}
+.browser-pane > .approval h3 { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.browser-pane > .approval pre { max-height: 20vh; padding: 0; margin-top: 6px; background: transparent; color: var(--text); }
+.browser-pane > .approval .approval-actions { margin-top: 9px; }

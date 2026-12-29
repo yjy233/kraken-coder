@@ -81,9 +81,19 @@ export class CompatibleProvider implements Provider {
       if (chunk.choices.length !== 1) throw new Error('Expected one streamed choice');
       const choice = object(chunk.choices[0]);
       if (choice.index != null && choice.index !== 0) throw new Error('Unexpected streamed choice index');
-      if (finish !== undefined) throw new Error('Chat completion continued after finish_reason');
       const delta = choice.delta == null ? {} : object(choice.delta);
       if (delta.role != null && delta.role !== 'assistant') throw new Error('Expected assistant response');
+      // OpenRouter repeats the terminal choice in its usage trailer. Still drain
+      // through [DONE] so late errors and incomplete streams cannot execute tools.
+      if (finish !== undefined) {
+        const empty = Object.entries(delta).every(([key, value]) => key === 'role' || value == null ||
+          (['content', 'reasoning', 'reasoning_content'].includes(key) && value === '') ||
+          (['tool_calls', 'reasoning_details'].includes(key) && Array.isArray(value) && !value.length));
+        if (!empty || (choice.finish_reason != null && choice.finish_reason !== finish)) {
+          throw new Error('Chat completion continued after finish_reason');
+        }
+        continue;
+      }
       if (this.openRouter && delta.reasoning_details != null) appendDetails(details ??= [], delta.reasoning_details);
       const reasoningDelta = this.openRouter ? delta.reasoning ?? delta.reasoning_content : delta.reasoning_content;
       if (reasoningDelta != null) {

@@ -11,17 +11,36 @@ export type Project = { workspaceId: string; name: string; path: string; lastSes
 export type Target = { workspaceId: string; sessionId: string }
 export type Activity = { sessionId: string; running: boolean; approvals: number; jobs: number; inputs: number; wakePending: boolean }
 export type ActivityMap = Record<string, Activity[]>
+export type BrowserState = {
+  url: string; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string; agent?: string
+}
+export type BrowserControl =
+  | { action: 'layout'; bounds: { x: number; y: number; width: number; height: number } | null }
+  | { action: 'navigate'; url: string }
+  | { action: 'back' | 'forward' | 'reload' | 'stop' | 'clear' }
+export type GoalState = {
+  objective: string; status: 'active' | 'paused' | 'completed' | 'blocked' | 'cancelled'; turns: number; reason?: string
+}
+export type GoalAction = 'start' | 'pause' | 'resume' | 'cancel'
 export type HostEvent =
+  | { type: 'goal'; target: Target; goal: GoalState }
+  | { type: 'browser-open'; target: Target }
+  | { type: 'browser-state'; target: Target; state: BrowserState }
   | { type: 'activity'; activity: ActivityMap }
   | { type: 'focus'; target: Target }
   | { type: 'disconnected'; workspaceId: string; message: string }
 export type ProjectView = { project: Project; sessions: SessionSummary[]; hasKey: boolean; temporaryKey: boolean }
 export interface DesktopBridge {
+  browser(target: Target, control: BrowserControl): Promise<BrowserState>
   bootstrap(): Promise<{ projects: Project[]; activity: ActivityMap }>
   chooseProject(): Promise<ProjectView | null>
   openRecent(workspaceId: string): Promise<ProjectView>
   forgetProject(workspaceId: string): Promise<void>
   sessions(workspaceId: string): Promise<SessionSummary[]>
+  archives(workspaceId: string): Promise<SessionSummary[]>
+  archiveSession(target: Target): Promise<void>
+  restoreSession(target: Target): Promise<void>
+  deleteSession(target: Target): Promise<void>
   createSession(workspaceId: string): Promise<SessionSummary>
   extensions(workspaceId: string): Promise<ExtensionInventory>
   watchSession(target: Target, onFrame: (frame: ServerFrame) => void): {
@@ -29,6 +48,8 @@ export interface DesktopBridge {
     dispose(): void
   }
   onHostEvent(callback: (event: HostEvent) => void): () => void
+  getGoal(target: Target): Promise<GoalState | null>
+  goalAction(target: Target, action: GoalAction, objective?: string): Promise<void>
   startTurn(target: Target, message: string): Promise<TurnState>
   approve(target: Target, approvalId: string, approved: boolean): Promise<void>
   cancelTurn(target: Target, turnId: string): Promise<void>

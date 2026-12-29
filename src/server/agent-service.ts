@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import type { AgentRuntime } from '../runtime/runtime.js';
-import { runTurn, createProvider } from '../core/agent.js';
+import { runTurn, createProvider, type AgentOptions } from '../core/agent.js';
 import { saveModelSelection, saveRuntimeEnv, validateConfig, type Config, type RuntimeSettings } from '../config.js';
-import { apiKeyForConfig, isModelProvider, isValidProfileKey, modelConfig, modelProfiles, profileApiKey, profileForBaseUrl, rememberedModel, type ModelProvider } from '../providers/profiles.js';
+import { apiKeyForConfig, isModelProvider, isValidProfileKey, modelConfig, modelProfiles, OPENROUTER_DEFAULT_MODEL, profileApiKey, profileForBaseUrl, rememberedModel, type ModelProvider } from '../providers/profiles.js';
 import { listChatModels } from '../providers/models.js';
 import { resolveContextBudget } from '../context/budget.js';
 import { errorText } from '../core/validation.js';
@@ -12,7 +12,7 @@ import { Workspace } from '../tools/workspace.js';
 import { ShellJobs, type JobResult } from '../tools/jobs.js';
 import { extensionInventory } from '../extensions/inventory.js';
 import type { ApprovalDecision, Approve } from '../tools/registry.js';
-import { listSessions, readSession, SessionStore, sessionId, sessionProvidersMatch, type RecordLine } from '../session/store.js';
+import { changeSession, listSessions, readSession, SessionStore, sessionId, sessionProvidersMatch, type RecordLine } from '../session/store.js';
 import type { ExtensionInventory, ModelSelection, PendingApproval, PendingInput, ServerFrame, ServerInfo, ServerSettings, SessionSnapshot, SessionSummary, TurnState } from './protocol.js';
 
 export interface AgentServiceOptions {
@@ -25,6 +25,7 @@ export interface AgentServiceOptions {
   apiKey?: string | null;
   /** Host owns settings and opts out of persisted CLI approvals. */
   isolated?: boolean;
+  hostTools?: AgentOptions['hostTools'];
   onActivity?: () => void;
   /** Pending inputs handed over by a stopped server. Never starts a turn on boot. */
   pausedQueues?: Pick<SessionSnapshot, 'session' | 'inputs'>[];
@@ -54,6 +55,10 @@ export interface AgentService {
   previewModelCatalog(input: Record<string, unknown>): Promise<ModelSelection>;
   saveModelSelection(input: Record<string, unknown>): Promise<ModelSelection>;
   sessions(): Promise<SessionSummary[]>;
+  archives(): Promise<SessionSummary[]>;
+  archiveSession(id: string): Promise<void>;
+  restoreSession(id: string): Promise<void>;
+  deleteSession(id: string): Promise<void>;
   createSession(): Promise<SessionSummary>;
   session(id: string): Promise<SessionSnapshot>;
   startTurn(id: string, message: unknown): Promise<TurnState>;
@@ -137,7 +142,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     const activeId = activeProfile();
     const view: ModelSelection = { active: { provider: activeId ?? null, model: config.provider === 'demo' ? '' : config.model },
       providers: (Object.keys(modelProfiles) as ModelProvider[]).map(id => ({ id, label: modelProfiles[id].label,
-        configured: !!selectedKey(id), model: id === activeId ? config.model : rememberedModel(id) })), models: [] };
+        configured: !!selectedKey(id), model: id === activeId ? config.model : rememberedModel(id) || (id === 'openrouter' ? OPENROUTER_DEFAULT_MODEL : '') })), models: [] };
     if (!forCatalog) return view;
     const key = previewKey ?? selectedKey(forCatalog);
     if (forCatalog === 'volcengine' && !key) {
@@ -177,17 +182,17 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     ensureOpen();
     if (credential !== undefined) fail(403, 'settings_managed', 'Settings are managed by the host');
   };
-  const recordsFor = (id: string): RecordLine[] => {
+  const recordsFor = (id: string, archived = false): RecordLine[] => {
     ensureOpen();
     if (typeof id !== 'string') return fail(400, 'invalid_session', 'Invalid session ID');
     try { sessionId(id); } catch { return fail(400, 'invalid_session', 'Invalid session ID'); }
     let records: RecordLine[];
-    try { records = readSession(home, id); } catch (e) {
+    try { records = readSession(home, id, archived); } catch (e) {
       if (errorText(e).startsWith('Unknown session:')) return fail(404, 'unknown_session', 'Unknown session');
       throw e;
     }
     const meta = records[0]?.event;
-    if (!meta || meta.type !== 'session.created' || meta.workspace !== workspace || !sessionProvidersMatch(meta.provider, providerName)) fail(409, 'session_mismatch', 'Session belongs to a different workspace/provider/model');
+    if (!meta || meta.type !== 'session.created' || meta.id !== id || meta.workspace !== workspace || !sessionProvidersMatch(meta.provider, providerName)) fail(409, 'session_mismatch', 'Session belongs to a different workspace/provider/model');
     return records;
   };
   const pending = (state?: LiveSession): PendingApproval[] => [...(state?.approvals.values() ?? [])].map(item => item.approval);
@@ -269,7 +274,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
       try {
         await runTurn({
           config: { ...config }, workspace, home, session: id, turnId: state.turn.id,
-          apiKey: credential, disableCommandRules: options.isolated,
+          apiKey: credential, disableCommandRules: options.isolated, hostTools: options.hostTools,
           allowShell: options.allowShell, provider: providerOverride, emit, approve: requestApproval(id, state), takeSteering,
           onRuntime: runtime => { state.runtime = runtime; },
           jobTools: jobs.perSession(id, state.turn.id), takeJobResults: () => jobs.pending(id),
@@ -339,6 +344,28 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     drainJobWakes();
     return modelSelection();
   };
+  const summaries = (archived: boolean): SessionSummary[] => {
+    ensureOpen();
+    return listSessions(home, archived).flatMap(item => {
+      if (!item || typeof item !== 'object' || !('id' in item) || typeof item.id !== 'string'
+        || !('workspace' in item) || item.workspace !== workspace
+        || !('provider' in item) || !sessionProvidersMatch(item.provider, providerName)) return [];
+      return [summary(item.id, recordsFor(item.id, archived))];
+    }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  };
+  const mutateSession = (id: string, operation: 'archive' | 'restore' | 'delete'): void => {
+    ensureOpen();
+    try { sessionId(id); } catch { return fail(400, 'invalid_session', 'Invalid session ID'); }
+    const state = live.get(id);
+    if (active === id || state?.turn.status === 'running' || state?.approvals.size || state?.inputs.length || jobs.activity().has(id)) {
+      return fail(409, 'session_busy', '会话仍有任务、审批或待发消息，请先处理后再操作');
+    }
+    // No await between checking in-memory work and acquiring the journal writer lock.
+    changeSession(home, { id, workspace, provider: providerName }, operation, () => jobs.deleteHistory(id));
+    live.delete(id);
+    pausedJobWakes.delete(id);
+    listeners.delete(id);
+  };
   return {
     async info() { ensureOpen(); return info(); },
     async extensions() { ensureOpen(); return extensionInventory(workspace, config); },
@@ -375,15 +402,11 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     },
     previewModelCatalog: input => changeModel(input, true),
     saveModelSelection: input => changeModel(input, false),
-    async sessions() {
-      ensureOpen();
-      return listSessions(home).flatMap(item => {
-        if (!item || typeof item !== 'object' || !('id' in item) || typeof item.id !== 'string'
-          || !('workspace' in item) || item.workspace !== workspace
-          || !('provider' in item) || !sessionProvidersMatch(item.provider, providerName)) return [];
-        return [summary(item.id, recordsFor(item.id))];
-      }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    },
+    async sessions() { return summaries(false); },
+    async archives() { return summaries(true); },
+    async archiveSession(id) { mutateSession(id, 'archive'); },
+    async restoreSession(id) { mutateSession(id, 'restore'); },
+    async deleteSession(id) { mutateSession(id, 'delete'); },
     async createSession() {
       ensureOpen();
       const id = randomUUID();

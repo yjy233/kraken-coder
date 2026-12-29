@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { sessionId } from '../session/store.js';
+import { dirname, join, resolve } from 'node:path';
+import { checkStorageDirectory, sessionId } from '../session/store.js';
 import { executeShell } from './shell.js';
 
 export type JobStatus = 'running' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | 'unknown';
@@ -94,6 +94,13 @@ export class ShellJobs {
       active.set(job.session, state);
     }
     return active;
+  }
+  deleteHistory(session: string): void {
+    if (this.activity().has(session)) throw new Error('Session still has active jobs');
+    const folder = this.folder(session);
+    for (const path of [dirname(this.directory), this.directory, folder]) checkStorageDirectory(path);
+    rmSync(folder, { recursive: true, force: true });
+    for (const [key, job] of this.owned) if (job.session === session) this.owned.delete(key);
   }
   sessionsWithPending(): string[] {
     return [...new Set([...this.owned.values()].filter(job => this.shouldResume(job)).map(job => job.session))];

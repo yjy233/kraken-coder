@@ -1,6 +1,6 @@
 # 学习进度与接续说明
 
-最后更新：2026-12-27（Asia/Shanghai）。
+最后更新：2026-12-30（Asia/Shanghai）。
 
 本文用于跨会话接续教学；通用课程与验收命令见 [03 学习路线](03-learning-path.md)。这里的阅读进度不等于用户独立实现或验收通过。
 
@@ -144,6 +144,8 @@ Kimi 增加 `generation`：成功改名后推进版本；只复用同版本请�
 官方功能参考：[App Server](https://learn.chatgpt.com/docs/app-server)、[Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)、[Compaction](https://developers.openai.com/api/docs/guides/compaction)。上游源码入口见 [02 Codex 源码导读](02-codex-reference.md)，另可读 `core/src/tools/parallel.rs`、`core/src/agent/`、`core/src/unified_exec/`、`app-server/`、`sandboxing/` 和 `execpolicy/`（均相对上游 `codex-rs/`）。本次仅复核代码、官方定义并更新路线，未修改运行代码、发起模型任务或重算基准。
 
 ## 当前断点与下一次入口
+
+2026-12-30，助手用 OpenRouter 的 `deepseek/deepseek-v4.1-flash-1214` 复现了用量尾帧重复 `finish_reason` 导致的报错，修复后实测普通对话、工具回传和目标报告。桌面端补齐斜杠命令、有限续轮的 Goal、会话归档与删除，以及可实时查看的 Chromium 侧边浏览器。助手另在隔离的 Electron 测试项目中用真实 DeepSeek 调用浏览器，批准打开本地测试页后，模型读回随机标识并报告目标完成。填写、点击、拒绝和切换会话销毁使用真实 Chromium 与本地模拟模型验收。下一步可从[桌面架构](13-desktop-architecture.md)的工具审批与会话隔离入手，对比真实模型和本地模拟服务的测试覆盖。
 
 2026-12-27，用户希望用一轮 SWE-bench 的实际结果说明怎样通过 badcase 优化 Harness。已整理[简明案例](15-harness-badcases.md)。助手复核 13 道历史有效题，4 道解决，9 道未解中 8 道记录了当前回合超限。固定 12 万字符预算，离线回放这 8 条轨迹，只切换读取文件结果压缩，能装入下一次请求的轨迹从 1/8 增至 8/8。另在临时副本验证普通 shell 输出字段补齐后行为检查由 4/8 到 8/8，日志检查由 0/2 到 2/2，未合入源码。本次未调用线上模型或重判历史成绩。下一步可用固定模型、干净副本与未参与调试的题对照评估解题率和成本。
 

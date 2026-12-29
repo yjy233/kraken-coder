@@ -3,13 +3,15 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   ArrowDown, Check, ChevronRight, CircleAlert, CircleDashed, Copy, FileCode2, FileText,
-  FolderSearch, ListChecks, LoaderCircle, PencilLine, Search, TerminalSquare, Wrench, X,
+  FolderSearch, Globe, ListChecks, Target, LoaderCircle, PencilLine, Search, TerminalSquare, Wrench, X,
 } from 'lucide-react';
 import { pretty, type Item, type Timeline, type ToolItem } from './session.js';
 import type { Workspace } from './useWorkspace.js';
+import type { SessionSnapshot } from '../../src/server/protocol.js';
 import { AgentCard } from './AgentCard.js';
 
 const toolLabels: Record<string, string> = {
+  goal_report: '更新目标进度', browser: '操作浏览器',
   apply_patch: '应用补丁', read_file: '读取文件', search: '搜索代码', list_files: '查看文件列表',
   update_plan: '更新计划', read_skill: '读取技能', project_instructions: '读取项目指令',
   shell: '运行命令', cancel_job: '停止后台任务', wait_job: '查看后台任务',
@@ -18,7 +20,7 @@ const toolLabels: Record<string, string> = {
 };
 const toolIcons = new Map([
   ['apply_patch', PencilLine], ['read_file', FileText], ['search', Search], ['list_files', FolderSearch],
-  ['shell', TerminalSquare], ['update_plan', ListChecks],
+  ['goal_report', Target], ['browser', Globe], ['shell', TerminalSquare], ['update_plan', ListChecks],
 ]);
 const jobStatus = {
   running: '运行中', succeeded: '已完成', failed: '失败', timed_out: '超时', cancelled: '已停止', unknown: '结果未知',
@@ -26,6 +28,11 @@ const jobStatus = {
 function toolDescription(item: ToolItem) {
   try {
     const args = JSON.parse(item.args);
+    if (item.name === 'goal_report') return String(args.reason ?? '');
+    if (item.name === 'browser') {
+      const label = ({ navigate: '打开网页', snapshot: '读取页面', fill: '填写文本', click: '点击控件', scroll: '滚动页面' } as Record<string, string>)[args.action];
+      return label ?? '';
+    }
     if (item.name === 'apply_patch') return String(args.patch).match(/\*\*\* (?:Update|Delete|Add) File: (.+)/)?.[1];
     return String(args.command ?? args.path ?? args.query ?? args.name ?? '');
   } catch { return ''; }
@@ -143,6 +150,26 @@ function Preview({ preview }: { preview: string }) {
     className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : line.startsWith('*** ') ? 'header' : ''}>{line + '\n'}</span>)}</pre>;
 }
 
+export function ApprovalCard({ workspace: w, approval }: {
+  workspace: Workspace; approval: SessionSnapshot['approvals'][number];
+}) {
+  const key = 'approve-' + approval.id;
+  const prefix = approval.agentPath && '[' + approval.agentPath + ']\n';
+  const preview = prefix && approval.preview.startsWith(prefix)
+    ? approval.preview.slice(prefix.length) : approval.preview;
+  const decide = (approved: boolean) => void w.act(key, target => window.kraken.approve(target, approval.id, approved));
+  return <section className="approval">
+    <h3><CircleAlert />需要批准 · {toolLabels[approval.name] ?? approval.name}</h3>
+    {approval.agentPath && <code className="approval-agent">{approval.agentPath}</code>}
+    {approval.name === 'apply_patch' ? <Preview preview={preview} /> : <pre>{preview}</pre>}
+    {approval.effect === 'shell' && <p className="warning">请核对命令，它将在本机运行。</p>}
+    <div className="approval-actions">
+      <button className="secondary" disabled={w.busy.includes(key) || w.opening} onClick={() => decide(false)}>拒绝</button>
+      <button className="primary" disabled={w.busy.includes(key) || w.opening} onClick={() => decide(true)}>批准本次</button>
+    </div>
+  </section>;
+}
+
 export function Inspector({ workspace: w, timeline, close }: {
   workspace: Workspace; timeline: Timeline; close: () => void;
 }) {
@@ -151,23 +178,7 @@ export function Inspector({ workspace: w, timeline, close }: {
   return <aside className="inspector">
     <div className="pane-head"><strong>变更审阅</strong><button className="icon" aria-label="关闭审阅" onClick={close}><X /></button></div>
     <div className="inspect-scroll">
-      {!w.offline && current?.approvals.map(approval => {
-        const key = 'approve-' + approval.id;
-        const prefix = approval.agentPath && '[' + approval.agentPath + ']\n';
-        const preview = prefix && approval.preview.startsWith(prefix)
-          ? approval.preview.slice(prefix.length) : approval.preview;
-        const decide = (approved: boolean) => void w.act(key, target => window.kraken.approve(target, approval.id, approved));
-        return <section className="approval" key={approval.id}>
-          <h3><CircleAlert />需要批准 · {toolLabels[approval.name] ?? approval.name}</h3>
-          {approval.agentPath && <code className="approval-agent">{approval.agentPath}</code>}
-          {approval.name === 'apply_patch' ? <Preview preview={preview} /> : <pre>{preview}</pre>}
-          {approval.effect === 'shell' && <p className="warning">请核对命令，它将在本机运行。</p>}
-          <div className="approval-actions">
-            <button className="secondary" disabled={w.busy.includes(key) || w.opening} onClick={() => decide(false)}>拒绝</button>
-            <button className="primary" disabled={w.busy.includes(key) || w.opening} onClick={() => decide(true)}>批准本次</button>
-          </div>
-        </section>;
-      })}
+      {!w.offline && current?.approvals.map(approval => <ApprovalCard key={approval.id} workspace={w} approval={approval} />)}
       <section>
         <h3>本轮已写入<span>{timeline.paths.length}</span></h3>
         {timeline.paths.map(path => <div className="file-row" key={path}><FileCode2 />{path}</div>)}

@@ -3,7 +3,12 @@ import { errorText, object, validateSchema } from '../core/validation.js';
 import { commandRule, hasCommandRule, rememberCommandRule } from '../permissions/command-rules.js';
 import type { HookRunner } from '../extensions/hooks.js';
 export interface Prepared { preview: string; run(signal: AbortSignal): Promise<unknown> }
-export interface Tool extends ToolSpec { effect: Effect; prepare(args: Record<string, unknown>): Promise<Prepared> }
+export interface Tool extends ToolSpec {
+  effect: Effect;
+  /** Host capabilities can require human consent even under automatic policies. */
+  requiresUserApproval?: boolean;
+  prepare(args: Record<string, unknown>, signal?: AbortSignal): Promise<Prepared>;
+}
 export interface ApprovalRequest { name: string; effect: Effect; preview: string; commandPrefix?: string; agentPath?: string }
 export type ApprovalDecision = boolean | 'remember';
 export type Approve = (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
@@ -80,13 +85,13 @@ export class ToolRegistry {
         validateSchema(args, tool.parameters);
         hookInput.tool_input = args;
       }
-      const prepared = await tool.prepare(args);
-      if (decision === 'ask' || pre?.ask) {
+      const prepared = await tool.prepare(args, signal);
+      if (decision === 'ask' || pre?.ask || tool.requiresUserApproval) {
         const permission = await this.hooks?.run('PermissionRequest', { tool_name: toolName, tool_input: args }, signal, aliases);
         if (permission?.block) throw new Error(`PermissionRequest denied ${call.name}: ${permission.block}`);
         const commandPrefix = !pre?.ask && this.options.workspace && call.name === 'shell' && tool.effect === 'shell' && typeof args.command === 'string'
           ? commandRule(args.command) : undefined;
-        await this.requestApproval({ name: call.name, effect: tool.effect, preview: prepared.preview, ...(commandPrefix ? { commandPrefix } : {}) }, signal, pre?.ask);
+        await this.requestApproval({ name: call.name, effect: tool.effect, preview: prepared.preview, ...(commandPrefix ? { commandPrefix } : {}) }, signal, pre?.ask || tool.requiresUserApproval);
       }
       signal.throwIfAborted();
       const result = await prepared.run(signal);

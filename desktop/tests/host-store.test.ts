@@ -45,6 +45,10 @@ test('project settings and last session survive a restart without reading projec
   assert.notEqual(store.home(second.workspaceId), store.home(first.workspaceId))
   assert.throws(() => store.home('../escape'))
   assert.equal(readdirSync(data).some(name => name.endsWith('.tmp')), false)
+  store.clearLastSession(first.workspaceId, 'different')
+  assert.equal(store.get(first.workspaceId).lastSession, 'test_1')
+  store.clearLastSession(first.workspaceId, 'test_1')
+  assert.equal(new HostStore(data).get(first.workspaceId).lastSession, undefined)
 })
 
 test('canonical folders deduplicate aliases and reject overlapping projects or application data in either direction', t => {

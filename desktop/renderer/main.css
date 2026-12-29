@@ -109,11 +109,33 @@ button.secondary:not(:disabled):hover, .small:not(:disabled):hover { background:
 .project-remove { opacity: 0; }
 .project-head:is(:hover, :focus-within) .project-remove { opacity: 1; }
 .sessions { display: grid; gap: 2px; margin-block: 3px 8px; grid-template-columns: minmax(0, 1fr); }
-.sessions button {
+.sessions .session-select {
   height: 33px; width: 100%; padding: 0 10px 0 29px; position: relative; font-size: 13px;
   color: #505766; justify-content: flex-start; text-align: left;
 }
-.sessions button[aria-current=page] { color: #202a3d; background: #e4e8ef; font-weight: 510; }
+.sessions .session-select[aria-current=page] { color: #202a3d; background: #e4e8ef; font-weight: 510; }
+.session-row { position: relative; }
+.session-row .session-more {
+  position: absolute; right: 5px; top: 4px; width: 25px; height: 25px; opacity: 0; border-radius: 6px;
+}
+.session-row:is(:hover, :focus-within, :has(:popover-open)) .session-more { opacity: 1; }
+.session-row:is(:hover, :focus-within, :has(:popover-open)) time { display: none; }
+.session-row:is(:hover, :focus-within, :has(:popover-open)) .session-select { padding-right: 34px; }
+.session-menu {
+  position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block;
+  margin: 4px 0; border: 1px solid var(--line); border-radius: 12px; background: #fff;
+  padding: 5px; box-shadow: 0 8px 30px #1c27341a, 0 2px 6px #1c273409;
+}
+.session-menu button { justify-content: flex-start; width: 100%; padding: 8px 10px; font-size: 13px; }
+.session-menu:popover-open { display: grid; width: 148px; }
+.session-menu svg.lucide, .archive-list svg.lucide { width: 15px; height: 15px; }
+button.danger { color: var(--red); }
+button.danger:not(:disabled):hover { background-color: #fdf0f0; }
+button.primary.danger { background-color: var(--red); color: #fff; }
+button.primary.danger:not(:disabled):hover { background-color: #9c3338; }
+.archive-list .row { font-size: 13px; color: var(--text); gap: 9px; padding: 8px 0; }
+.archive-list .row + .row { border-top: 1px solid var(--line); }
+.archive-list .small { margin-left: auto; flex: none; }
 .sessions time { color: #777f8b; margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }
 .dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #4976e0; }
 .dot.amber { background: #ce801b; }
@@ -156,6 +178,7 @@ h1 { font-size: 29px; letter-spacing: -.8px; line-height: 1.35; font-weight: 640
 .intro .row svg { width: 15px; height: 15px; margin: -3px 6px 0 0; vertical-align: middle; }
 .composer-area { flex: none; padding-top: 10px; }
 .compose {
+  position: relative;
   padding: 14px 12px 11px;
   background: white;
   border: 1px solid #dfe1e6;
@@ -185,6 +208,42 @@ textarea::placeholder, input::placeholder { color: #9197a2; }
 .compose-actions .circle:disabled { opacity: 1; color: white; background: #c6cbd3; }
 .compose-actions .send svg { width: 19px; height: 19px; stroke-width: 2.2; }
 .compose-actions .stop svg { width: 12px; height: 12px; }
+.compose-actions button.slash-trigger { flex: none; }
+.slash-trigger svg.lucide { width: 14px; height: 14px; transform: rotate(-20deg); }
+.command-menu {
+  position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 0; width: min(100%, 435px);
+  max-height: 266px; padding: 6px; background: #fff; border: 1px solid #dfe3ec;
+  border-radius: 15px; box-shadow: 0 12px 35px #15284914, 0 2px 8px #15284907;
+  overflow-y: auto; overscroll-behavior: contain; scroll-padding: 6px;
+}
+.empty .compose:has(.command-menu) + .suggestions { visibility: hidden; }
+.empty .command-menu { top: calc(100% + 8px); bottom: auto; max-height: 230px; }
+.command-menu button { height: 36px; width: 100%; justify-content: flex-start; padding: 8px 11px; gap: 12px; font-size: 12.5px; color: var(--muted); }
+.command-menu button[aria-selected=true] { color: #485873; background: #eef3fb; }
+.command-menu code, .command-help code { min-width: 72px; color: var(--ink); text-align: left; }
+.command-menu svg.lucide { margin-left: auto; width: 14px; height: 14px; }
+.command-help { margin-top: 12px; }
+.command-help .row { justify-content: flex-start; color: var(--text); }
+.goal-bar {
+  display: flex; align-items: flex-start; gap: 3px; padding: 5px 7px; margin-bottom: 8px;
+  background: #f3f6fc; color: var(--blue); border-radius: 12px;
+}
+.goal-bar.completed { background: #eff8f4; color: var(--green); }
+.goal-bar.blocked { background: #fff8ed; color: var(--amber); }
+.goal-bar:is(.cancelled, .paused) { background: var(--soft); color: var(--muted); }
+.goal-bar details { min-width: 0; flex: 1; }
+.goal-bar summary { color: inherit; font-size: 12.5px; }
+.goal-bar summary strong, .goal-bar summary small { flex: none; }
+.goal-bar summary span { color: var(--text); }
+.goal-bar summary small { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+.goal-controls { display: flex; padding-top: 1px; }
+.goal-controls .icon { color: inherit; }
+.goal-bar .goal-detail {
+  max-height: 15vh; overflow-y: auto; padding: 3px 8px 7px; user-select: text; color: var(--text);
+  font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.goal-detail p + p { margin-top: 4px; color: var(--muted); }
+.goal-hint { padding-block: 5px; height: auto; min-height: 37px; color: var(--blue); }
 .suggestions { justify-content: center; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
 .suggestions button { border: 1px solid var(--line); font-size: 12.5px; color: #505767; padding: 8px 12px; border-radius: 12px; }
 .suggestions svg.lucide { width: 15px; height: 15px; color: #707a8e; }
@@ -383,7 +442,7 @@ input:not([type=checkbox]):read-only { background: var(--soft); color: var(--mut
   .inspect-scroll { padding-inline: 13px; }
   .pane-head { padding-inline: 14px 10px; }
   .project-list { padding-inline: 8px; }
-  .sessions button { padding-left: 23px; }
+  .sessions .session-select { padding-left: 23px; }
   .sessions .dot { left: 9px; }
 }
 @media (max-width: 880px) {
@@ -397,6 +456,10 @@ input:not([type=checkbox]):read-only { background: var(--soft); color: var(--mut
     position: absolute; z-index: 2; inset: 0 0 0 auto; width: min(85%, 350px);
     box-shadow: -12px 0 36px #24345913, 0 0 0 100vw #19264119;
   }
+}
+@media (max-height: 740px) {
+  .command-menu { max-height: 194px; }
+  .empty .command-menu { max-height: 158px; }
 }
 @media (max-height: 630px) {
   .workspace.empty, .welcome { padding-block: 12px 48px; }

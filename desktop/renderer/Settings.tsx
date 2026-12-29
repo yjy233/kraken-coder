@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, CircleAlert, Eye, EyeOff, LoaderCircle, X } from 'lucide-react';
 import type { ProjectView, Settings } from '../shared.js';
+import { OPENROUTER_DEFAULT_MODEL } from '../../src/providers/profiles.js';
 import { errorText } from './useWorkspace.js';
 
 export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -94,7 +95,7 @@ export function SettingsDialog({ view, close, saved }: {
               setSource(index);
               const same = index === 3 && initial.provider === 'compatible' || index === 4 && initial.provider === 'responses';
               update({ provider: selected.provider, baseUrl: same ? initial.baseUrl : selected.url,
-                model: same || selected.url === initial.baseUrl ? initial.model : '' });
+                model: same || selected.url === initial.baseUrl ? initial.model : index === 2 ? OPENROUTER_DEFAULT_MODEL : '' });
             }}>{providers.map((p, index) => <option key={p.name} value={index}>{p.name}</option>)}</select>
           </label>
           {demo ? <p>使用 /agents 体验并行子任务，也可用 /files、/read 和 /search 浏览项目。离线模式不会调用在线模型。</p> : <>
@@ -126,6 +127,8 @@ export function SettingsDialog({ view, close, saved }: {
                 </button>
               </span>
             </label>
+            {source === 2 && settings.model !== OPENROUTER_DEFAULT_MODEL && <button type="button" className="secondary"
+              onClick={() => update({ model: OPENROUTER_DEFAULT_MODEL })}>使用 DeepSeek V4.1 Flash 1214</button>}
             {models.length > 0 && <div className="catalog">
               <ChevronDown /><select aria-label="模型列表" value="" onChange={e => { if (e.target.value) update({ model: e.target.value }); }}>
                 <option value="">从 {models.length} 个模型中选择</option>

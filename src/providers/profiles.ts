@@ -1,5 +1,7 @@
 import type { Config } from '../config.js';
 
+export const OPENROUTER_DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
+
 export const modelProfiles = {
   volcengine: {
     label: '火山方舟', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
@@ -35,7 +37,8 @@ export function rememberedModel(id: ModelProvider): string {
   return process.env[modelProfiles[id].modelEnv] || (id === legacyProfile() ? process.env.KRAKEN_MODEL : '') || '';
 }
 export function profileApiKey(id: ModelProvider): string | undefined {
-  return process.env[modelProfiles[id].keyEnv] || (id === legacyProfile() ? process.env.KRAKEN_API_KEY : undefined);
+  return process.env[modelProfiles[id].keyEnv] || (id === legacyProfile() ? process.env.KRAKEN_API_KEY : undefined) ||
+    (id === 'openrouter' ? process.env.OPENROUTER_API_KEY : undefined);
 }
 export function apiKeyForConfig(config: Config): string | undefined {
   if (config.modelProvider !== undefined && (config.provider !== 'compatible' || profileForBaseUrl(config.baseUrl) !== config.modelProvider)) {

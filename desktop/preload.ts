@@ -8,15 +8,22 @@ async function invoke(method: string, ...args: unknown[]) {
   return reply.value
 }
 const api: DesktopBridge = {
+  browser: (target, control) => invoke('browser', target, control),
   bootstrap: () => invoke('bootstrap'),
   chooseProject: () => invoke('chooseProject'),
   openRecent: id => invoke('openRecent', id),
   forgetProject: id => invoke('forgetProject', id),
   sessions: id => invoke('sessions', id),
+  archives: id => invoke('archives', id),
+  archiveSession: target => invoke('archiveSession', target),
+  restoreSession: target => invoke('restoreSession', target),
+  deleteSession: target => invoke('deleteSession', target),
   createSession: id => invoke('createSession', id),
   extensions: id => invoke('extensions', id),
   saveSettings: (id, settings, key) => invoke('saveSettings', id, settings, key),
   listModels: (id, url, key) => invoke('listModels', id, url, key),
+  getGoal: target => invoke('getGoal', target),
+  goalAction: (target, action, objective) => invoke('goalAction', target, action, objective),
   startTurn: (target, text) => invoke('startTurn', target, text),
   approve: (target, id, approved) => invoke('approve', target, id, approved),
   cancelTurn: (target, id) => invoke('cancelTurn', target, id),

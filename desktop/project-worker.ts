@@ -1,9 +1,12 @@
+import type { BrowserRequest } from './browser-tool.js'
 import { utilityProcess } from 'electron'
 import { join } from 'node:path'
-import type { Activity, Project, ServerFrame } from './shared.js'
+import type { Activity, GoalState, Project, ServerFrame } from './shared.js'
 
 interface Delegate {
+  browser(worker: ProjectWorker, session: string, request: BrowserRequest, signal: AbortSignal): Promise<unknown>
   activity(worker: ProjectWorker, status: Activity[]): void
+  goal(worker: ProjectWorker, sessionId: string, goal: GoalState): void
   frame(worker: ProjectWorker, token: string, frame: ServerFrame): void
   exit(worker: ProjectWorker, unexpected: boolean): void
 }
@@ -34,9 +37,11 @@ export class ProjectWorker {
     this.child = utilityProcess.fork(join(__dirname, 'worker.cjs'), [], {
       serviceName: 'Kraken Agent', env: workerEnv(), cwd: home,
     })
+    const browserCalls = new Map<number, AbortController>()
     this.exit = new Promise(done => {
       this.child.once('exit', () => {
         this.dead = true
+        for (const call of browserCalls.values()) call.abort()
         for (const req of this.pending.values()) {
           clearTimeout(req.timeout)
           req.reject(new Error('项目进程已退出，请重新打开项目并核对执行状态'))
@@ -48,9 +53,23 @@ export class ProjectWorker {
     })
     this.child.on('message', data => {
       if (this.dead) return
-      if (data.type === 'activity') {
+      if (data.type === 'browser-cancel') {
+        browserCalls.get(data.id)?.abort()
+      } else if (data.type === 'browser') {
+        const { id } = data
+        const controller = new AbortController()
+        browserCalls.set(id, controller)
+        const reply = (value: unknown, error?: string) => {
+          browserCalls.delete(id)
+          if (!this.dead && !controller.signal.aborted) this.child.postMessage({ type: 'browser-reply', id, value, error })
+        }
+        void delegate.browser(this, data.session, data.request, controller.signal).then(
+          value => reply(value), error => reply(undefined, error instanceof Error ? error.message : '浏览器请求失败'))
+      } else if (data.type === 'activity') {
         delegate.activity(this, data.activity)
         this.activity = data.activity
+      } else if (data.type === 'goal') {
+        delegate.goal(this, data.sessionId, data.goal)
       } else if (data.type === 'frame') {
         if (this.tokens.has(data.token)) delegate.frame(this, data.token, data.frame)
       } else if (data.type === 'reply') {

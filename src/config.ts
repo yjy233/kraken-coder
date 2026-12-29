@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import type { Mode, Policy } from './core/types.js';
 import { object } from './core/validation.js';
-import { isModelProvider, isValidProfileKey, modelConfig, modelProfiles, profileForBaseUrl, rememberedModel, validateModelId, type ModelProvider } from './providers/profiles.js';
+import { isModelProvider, isValidProfileKey, modelConfig, modelProfiles, OPENROUTER_DEFAULT_MODEL, profileForBaseUrl, rememberedModel, validateModelId, type ModelProvider } from './providers/profiles.js';
 import { apiUrl } from './providers/http.js';
 export interface Config {
   provider: 'demo' | 'responses' | 'compatible'; mode: Mode; approval: Policy;
@@ -31,7 +31,7 @@ export function loadEnv(path: string): void {
   if (!existsSync(path)) return;
   const values = parseEnv(readFileSync(path, 'utf8'));
   for (const [key, value] of Object.entries(values)) {
-    if ((key.startsWith('KRAKEN_') || key === 'OPENAI_API_KEY') && process.env[key] === undefined) process.env[key] = value;
+    if ((key.startsWith('KRAKEN_') || key === 'OPENAI_API_KEY' || key === 'OPENROUTER_API_KEY') && process.env[key] === undefined) process.env[key] = value;
   }
 }
 export function validateConfig(config: Config): Config {
@@ -90,7 +90,7 @@ export function loadConfig(home: string, overrides: Partial<Config>): Config {
   if (selected && (!overrides.provider || overrides.provider === 'compatible') && overrides.baseUrl === undefined) {
     if (!isModelProvider(selected)) throw new Error('KRAKEN_MODEL_PROVIDER must be volcengine or openrouter');
     const model = overrides.model ?? (rememberedModel(selected) ||
-      (profileForBaseUrl(config.baseUrl) === selected ? config.model : ''));
+      (profileForBaseUrl(config.baseUrl) === selected ? config.model : '') || (selected === 'openrouter' ? OPENROUTER_DEFAULT_MODEL : ''));
     if (!model) throw new Error(`请设置 ${modelProfiles[selected].modelEnv} 或 --model。`);
     return validateConfig(modelConfig(config, selected, model));
   }

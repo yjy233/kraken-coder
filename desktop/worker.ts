@@ -1,8 +1,13 @@
+import { BrowserChannel } from './browser-channel.js'
+import { browserTool } from './browser-tool.js'
 import { defaults } from '../src/config.js'
 import { createAgentService, type AgentService } from '../src/server/agent-service.js'
+import { Goals } from './goals.js'
 import type { Project, ServerFrame } from './shared.js'
 
+let goals: Goals
 const channel = process.parentPort
+const browser = new BrowserChannel(message => channel.postMessage(message))
 let service: AgentService | undefined
 const subscriptions = new Map<string, () => void>()
 
@@ -12,8 +17,10 @@ async function boot(project: Project, home: string, key: string | null) {
   service = await createAgentService({
     workspace: project.path, home, isolated: true, apiKey: key, allowShell,
     config: { ...defaults, provider, model, baseUrl, approval },
+    hostTools: id => [browserTool(id, browser.call), ...goals.tools(id)],
     onActivity: () => channel.postMessage({ type: 'activity', activity: service?.activity() ?? [] }),
   })
+  goals = new Goals(service, home, provider === 'demo', (sessionId, goal) => channel.postMessage({ type: 'goal', sessionId, goal }))
   const info = await service.info()
   return { workspaceId: project.workspaceId, version: info.version, workspace: info.workspace }
 }
@@ -23,8 +30,14 @@ async function run(method: string, [session, a, b, c, d]: any[]) {
   if (!service) throw new Error('工作进程未就绪')
   switch (method) {
     case 'sessions': return service.sessions()
+    case 'archives': return service.archives()
+    case 'archiveSession': return service.archiveSession(session)
+    case 'restoreSession': return service.restoreSession(session)
+    case 'deleteSession': return service.deleteSession(session)
     case 'createSession': return service.createSession()
     case 'extensions': return service.extensions()
+    case 'getGoal': return goals.get(session)
+    case 'goalAction': return goals.action(session, a, b)
     case 'startTurn': return service.startTurn(session, a)
     case 'approve': return service.approve(session, a, b)
     case 'cancelTurn': return service.cancelTurn(session, a)
@@ -56,6 +69,7 @@ async function run(method: string, [session, a, b, c, d]: any[]) {
 }
 
 channel.on('message', async ({ data }) => {
+  if (data.type === 'browser-reply') return browser.reply(data.id, data.value, data.error)
   const { id, method, args } = data
   try {
     const value = await run(method, args)

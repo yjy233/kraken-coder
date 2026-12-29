@@ -1,3 +1,5 @@
+import { SideBrowser } from './browser.js'
+import type { BrowserRequest } from './browser-tool.js'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, safeStorage, session } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -5,7 +7,7 @@ import { listChatModels } from '../src/providers/models.js'
 import { HostStore, validateEndpoint, validateSettings } from './host-store.js'
 import { checkedKey, Vault } from './vault.js'
 import { ProjectWorker } from './project-worker.js'
-import type { Activity, ActivityMap, Project, ProjectView, HostEvent, ServerFrame, Target } from './shared.js'
+import type { Activity, ActivityMap, BrowserControl, GoalState, Project, ProjectView, HostEvent, ServerFrame, Target } from './shared.js'
 
 const origin = 'kraken://app/'
 const assets: Record<string, string> = {
@@ -19,6 +21,7 @@ const locks = new Map<string, Promise<unknown>>()
 const vault = new Vault(safeStorage)
 let store: HostStore
 let win: BrowserWindow | undefined
+let browser: SideBrowser | undefined
 let closing = false, stopped = false, promptOpen = false
 let windowGeneration = 0
 
@@ -47,7 +50,18 @@ function serial<T>(id: string, action: () => Promise<T>): Promise<T> {
   next.then(clear, clear)
   return next
 }
+function closeBrowser() {
+  browser?.dispose()
+  browser = undefined
+}
 const delegate = {
+  async browser(worker: ProjectWorker, sessionId: string, request: BrowserRequest, signal: AbortSignal) {
+    const workspaceId = worker.project.workspaceId
+    if (closing || workers.get(workspaceId) !== worker || !browser?.matches({ workspaceId, sessionId })) {
+      throw new Error('浏览器仅对当前打开的会话可用')
+    }
+    return browser.run(request, signal)
+  },
   activity(worker: ProjectWorker, next: Activity[]) {
     const id = worker.project.workspaceId
     if (workers.get(id) !== worker) return
@@ -63,6 +77,10 @@ const delegate = {
       note.show()
     }
   },
+  goal(worker: ProjectWorker, sessionId: string, goal: GoalState) {
+    const workspaceId = worker.project.workspaceId
+    if (workers.get(workspaceId) === worker) emit({ type: 'goal', target: { workspaceId, sessionId }, goal })
+  },
   frame(worker: ProjectWorker, token: string, frame: ServerFrame) {
     if (workers.get(worker.project.workspaceId) === worker && win && !win.isDestroyed()) {
       win.webContents.send('kraken:frame', token, frame)
@@ -74,6 +92,7 @@ const delegate = {
     const id = worker.project.workspaceId
     if (workers.get(id) !== worker) return
     workers.delete(id)
+    if (browser?.target.workspaceId === id) closeBrowser()
     if (unexpected) emit({ type: 'disconnected', workspaceId: id, message: '项目进程已中断，重新连接后请核实上次操作的结果。' })
     emit({ type: 'activity', activity: summary() })
   },
@@ -109,6 +128,7 @@ function checkedId(id: unknown): string {
   return id
 }
 function release(token: string) {
+  if (browser?.token === token) closeBrowser()
   for (const worker of workers.values()) if (worker.tokens.delete(token)) {
     void worker.send('unwatch', token).catch(() => {})
     onIdle(worker)
@@ -118,14 +138,19 @@ function detach() {
   ++windowGeneration
   for (const worker of workers.values()) for (const token of worker.tokens) release(token)
 }
-const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'createSession', 'extensions', 'listModels'])
-const sessionCommands = new Set(['watch', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'queueInput', 'removeInput', 'resumeFollowUps'])
+const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'archives', 'createSession', 'extensions', 'listModels'])
+const sessionMutations = new Set(['archiveSession', 'restoreSession', 'deleteSession'])
+const sessionCommands = new Set([...sessionMutations, 'watch', 'getGoal', 'goalAction', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'queueInput', 'removeInput', 'resumeFollowUps'])
 async function request(method: string, args: unknown[]) {
   if (closing) throw new Error('应用正在退出')
   const generation = windowGeneration
   const [target, a, b, c] = args
   if (method === 'bootstrap') return { projects: store.list(), activity: summary() }
   if (method === 'unwatch') return release(checkedId(target))
+  if (method === 'browser') {
+    if (!target || !browser?.matches(target as Target)) throw new Error('浏览器会话已切换')
+    return browser.control(a as BrowserControl)
+  }
   if (method === 'chooseProject') {
     const result = await dialog.showOpenDialog(win!, { title: '打开本地项目', properties: ['openDirectory'] })
     if (result.canceled || !result.filePaths[0] || generation !== windowGeneration) return null
@@ -166,18 +191,30 @@ async function request(method: string, args: unknown[]) {
     await worker.ready
     if (projectCommands.has(method)) return worker.send(method)
     const sessionId = checkedId((target as Target).sessionId)
+    if (sessionMutations.has(method)) {
+      store.home(id) // Revalidate the storage root before a destructive operation.
+      await worker.send(method, sessionId)
+      if (method !== 'restoreSession') {
+        if (browser?.matches({ workspaceId: id, sessionId })) closeBrowser()
+        store.clearLastSession(id, sessionId)
+      }
+      return
+    }
     if (method === 'watch') {
       const token = checkedId(a)
       worker.tokens.add(token)
       onIdle(worker)
       try {
         const first = await worker.send(method, sessionId, token)
-        if (generation !== windowGeneration) throw new Error('已切换窗口')
+        if (!win || !worker.tokens.has(token) || generation !== windowGeneration) throw new Error('已切换窗口')
+        closeBrowser()
+        browser = new SideBrowser(token, { workspaceId: id, sessionId }, win, emit)
         store.setLastSession(id, sessionId)
         return first
       } catch (error) { release(token); throw error }
     }
     if (method === 'agentAction') return worker.send(method, sessionId, checkedId(a), checkedId(b), c, args[4])
+    if (method === 'getGoal' || method === 'goalAction') return worker.send(method, sessionId, a, b)
     if (method === 'startTurn') return worker.send(method, sessionId, a)
     if (method === 'resumeFollowUps') return worker.send(method, sessionId)
     return worker.send(method, sessionId, checkedId(a), b, c)

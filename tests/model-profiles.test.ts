@@ -9,10 +9,10 @@ import { createProvider } from '../src/core/agent.js';
 import { apiKeyForConfig, modelConfig, modelProfiles, profileApiKey, profileForBaseUrl, rememberedModel } from '../src/providers/profiles.js';
 
 function isolatedEnv(t: TestContext) {
-  const vars = Object.keys(process.env).filter(k => k.startsWith('KRAKEN_') || k === 'OPENAI_API_KEY');
+  const vars = Object.keys(process.env).filter(k => k.startsWith('KRAKEN_') || k === 'OPENAI_API_KEY' || k === 'OPENROUTER_API_KEY');
   const saved = Object.fromEntries(vars.map(k => [k, process.env[k]!]));
   const clear = () => {
-    for (const key of Object.keys(process.env)) if (key.startsWith('KRAKEN_') || key === 'OPENAI_API_KEY') delete process.env[key];
+    for (const key of Object.keys(process.env)) if (key.startsWith('KRAKEN_') || key === 'OPENAI_API_KEY' || key === 'OPENROUTER_API_KEY') delete process.env[key];
   };
   clear();
   t.after(() => { clear(); Object.assign(process.env, saved); });
@@ -94,4 +94,18 @@ test('chat and window lookups use the selected endpoint and the same scoped cred
   assert.throws(() => validateConfig({ ...selected, baseUrl: custom.baseUrl }), /endpoint/);
   delete process.env.KRAKEN_OPENROUTER_API_KEY;
   assert.equal(apiKeyForConfig(selected), undefined);
+});
+
+test('OpenRouter defaults to Flash 1214 only when selected and scopes the standard key', async t => {
+  isolatedEnv(t);
+  const home = await mkdtemp(join(tmpdir(), 'kraken-router-')); t.after(() => rm(home, { recursive: true, force: true }));
+  process.env.OPENROUTER_API_KEY = 'router-test';
+  assert.equal(loadConfig(home, {}).provider, 'demo');
+  const config = loadConfig(home, { modelProvider: 'openrouter' });
+  assert.equal(config.model, 'deepseek/deepseek-v4.1-flash-1214');
+  assert.equal(apiKeyForConfig(config), 'router-test');
+  assert.equal(profileApiKey('volcengine'), undefined);
+  assert.equal(apiKeyForConfig({ ...defaults, provider: 'compatible', baseUrl: 'https://example.com' }), undefined);
+  process.env.KRAKEN_OPENROUTER_API_KEY = 'specific';
+  assert.equal(apiKeyForConfig(config), 'specific');
 });
