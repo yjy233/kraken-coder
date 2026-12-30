@@ -8,6 +8,7 @@ import { errorText } from './validation.js';
 import { algorithms } from '../learning/index.js';
 import { Workspace } from '../tools/workspace.js';
 import { ToolRegistry, type Approve, type Tool } from '../tools/registry.js';
+import { questionTool, type AskUser } from '../tools/questions.js';
 import { registerBuiltins } from '../tools/builtins.js';
 import { Instructions, systemPrompt } from '../context/instructions.js';
 import { loadExtensionCatalog, type ExtensionCatalog } from '../extensions/catalog.js';
@@ -25,7 +26,7 @@ import { CompatibleProvider } from '../providers/compatible.js';
 import { ResponsesProvider } from '../providers/responses.js';
 export interface AgentOptions {
   config: Config; workspace: string; home: string; session: string;
-  allowShell?: boolean; approve?: Approve; emit?: Emit; provider?: Provider;
+  allowShell?: boolean; approve?: Approve; askUser?: AskUser; emit?: Emit; provider?: Provider;
   /** Explicit per-turn credential. Null disables environment fallback. */
   apiKey?: string | null;
   /** Disable both lookup and creation of machine-wide command grants. */
@@ -191,6 +192,7 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     });
     registerBuiltins(registry, workspace, alg, instructions, skills, emit, options.jobTools);
     registerAgentTools(registry, tree.control(agentId));
+    if (!child && options.askUser && typeof input === 'string') registry.register(questionTool(options.askUser));
     if (!child) for (const tool of options.hostTools?.(options.session) ?? []) registry.register(tool);
     mcp = registerPluginMcp(registry, catalog.plugins, emit);
     const permissionModes = { 'read-only': 'plan', ask: 'default', 'auto-review': 'default', 'workspace-write': 'acceptEdits', 'full-auto': 'bypassPermissions' };

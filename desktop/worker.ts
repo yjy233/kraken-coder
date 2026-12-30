@@ -50,6 +50,7 @@ async function run(method: string, [session, a, b, c, d]: any[]) {
     case 'goalAction': return goals.action(session, a, b)
     case 'startTurn': return service.startTurn(session, a)
     case 'approve': return service.approve(session, a, b)
+    case 'answerQuestion': return service.answerQuestion(session, a, b)
     case 'cancelTurn': return service.cancelTurn(session, a)
     case 'agentAction': return service.agentAction(session, a, b, c, d)
     case 'cancelJob': return service.cancelJob(session, a)

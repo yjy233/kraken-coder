@@ -42,6 +42,8 @@ npm run desktop:package
 
 输入 `/` 查看命令。用 `/model` 选择 OpenRouter，首次选择时预填 `deepseek/deepseek-v4.1-flash-1214`。输入 `/goal 修复失败的测试并验证` 启动目标，`/pause` 暂停，`/resume` 继续。`/browser` 打开侧边浏览器，可以直接浏览，或在逐次审批后查看 Agent 操作。会话菜单支持归档、恢复与永久删除。
 
+在 Demo 模式发送 **`/ask`**，即可在桌面端、Web 或交互式 CLI 体验单选、多选和文字回答。接入真实模型后，模型可以调用 `ask_user_question` 澄清需求，提交后会继续当前回合。跳过问题会告知模型你没有回答，停止任务则会取消整个回合。回答会写入会话并发给模型，请勿填写密钥。详见[提问协议](docs/10-agent-server.md#向用户提问)。
+
 选择「打开项目」后发送 **`/agents`**，可看到两个子 Agent 并行列文件、搜索 TODO，并唤醒同一个搜索 Agent 补查 FIXME。点开任务树可逐轮查看工具和结果，消息箱显示投递和回执。项目设置可切换 Compatible 或 Responses 模型，桌面不自动导入项目的 `.env`。详见[桌面架构和验收](docs/13-desktop-architecture.md)与[子 Agent 运行时](docs/14-agent-runtime.md)。
 
 ## Web 界面与 Agent Server

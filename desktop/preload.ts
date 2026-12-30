@@ -28,6 +28,7 @@ const api: DesktopBridge = {
   goalAction: (target, action, objective) => invoke('goalAction', target, action, objective),
   startTurn: (target, text) => invoke('startTurn', target, text),
   approve: (target, id, approved) => invoke('approve', target, id, approved),
+  answerQuestion: (target, id, answers) => invoke('answerQuestion', target, id, answers),
   cancelTurn: (target, id) => invoke('cancelTurn', target, id),
   agentAction: (target, turn, id, action, text) => invoke('agentAction', target, turn, id, action, text),
   cancelJob: (target, id) => invoke('cancelJob', target, id),

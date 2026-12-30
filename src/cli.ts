@@ -16,7 +16,7 @@ import { extensionInventory } from './extensions/inventory.js';
 import { startAgentServer } from './server/server.js';
 import { AgentClient } from './client/client.js';
 import { runRemoteTurn } from './client/remote-turn.js';
-import type { Approve } from './tools/registry.js';
+import { terminalPrompts } from './client/terminal-prompts.js';
 
 const help = `kraken-coder — Codex 风格 Coding Agent 教学项目（Node.js 24+）
 
@@ -50,10 +50,10 @@ const help = `kraken-coder — Codex 风格 Coding Agent 教学项目（Node.js 
   --env-file PATH                .env 文件；已有 shell 环境优先
   --port N                       serve 监听端口，固定绑定 127.0.0.1
   --server URL                   聊天、会话、诊断及扩展查询连接已有本机服务
-  --json                        stdout 输出 JSONL 事件；非交互审批自动拒绝
+  --json                        stdout 输出 JSONL 事件；非交互时自动拒绝审批、跳过提问
   --trace --debug                stderr 事件摘要 / 错误栈
 
-DemoProvider 支持 /agents、/files、/read PATH、/search TEXT、/skill NAME、示例项目的 /fix。
+DemoProvider 支持 /ask（单选、多选、文字回答）、/agents、/files、/read PATH、/search TEXT、/skill NAME、示例项目的 /fix。
 真实自然语言编程需要配置模型。shell 可访问整台机器，cwd 不是权限边界。
 `;
 async function main(): Promise<void> {
@@ -165,24 +165,21 @@ async function main(): Promise<void> {
   // 忙时只取消当前回合；空闲时退出。close() 不会结束 pending 的 question，必须显式 abort。
   const cancel = (): void => { if (busy) controller.abort(new Error('Cancelled by user')); else { quit = true; idle.abort(); rl?.close(); } };
   process.on('SIGINT', cancel); rl?.on('SIGINT', cancel);
+  rl?.once('close', () => { quit = true; idle.abort(); if (busy) controller.abort(new Error('Terminal closed')); });
+  const prompts = terminalPrompts(rl && ((prompt, signal) => {
+    // Keep previews and choices out of the line readline redraws on every edit.
+    const start = prompt.lastIndexOf('\n') + 1;
+    if (start) process.stderr.write(prompt.slice(0, start));
+    return rl.question(prompt.slice(start), { signal });
+  }));
   const oneTurn = async (message: string): Promise<void> => {
     controller = new AbortController(); busy = true;
     try {
       session ??= remote ? (await remote.createSession()).id : randomUUID();
       console.error(`session: ${session}`);
-      const approve: Approve = async (request, signal) => {
-        if (!rl) return false;
-        console.error(`\n${request.name} 申请执行：\n${request.preview}`);
-        const prompt = request.commandPrefix
-          ? `y 批准一次，p 以后也允许此工作区的「${request.commandPrefix}」${request.commandPrefix.startsWith('npm ') ? '项目脚本' : '及其常用显示参数'}，Enter 拒绝 [y/p/N] `
-          : '批准本次操作？[y/N] ';
-        const answer = (await rl.question(prompt, { signal })).trim().toLowerCase();
-        if (request.commandPrefix && answer === 'p') return 'remember';
-        return answer === 'y';
-      };
       const answer = remote
-        ? await runRemoteTurn({ client: remote, session, message, emit, approve, signal: controller.signal })
-        : (await runTurn({ config: config!, workspace, home, session, allowShell: flags['allow-shell'], emit, approve }, message, controller.signal)).answer;
+        ? await runRemoteTurn({ client: remote, session, message, emit, ...prompts, signal: controller.signal })
+        : (await runTurn({ config: config!, workspace, home, session, allowShell: flags['allow-shell'], emit, ...prompts }, message, controller.signal)).answer;
       if (!flags.json) console.log(answer);
     } finally { busy = false; }
   };

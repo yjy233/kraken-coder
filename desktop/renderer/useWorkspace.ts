@@ -162,7 +162,7 @@ export function useWorkspace() {
     } catch (error) {
       if (version !== sequence.current) return;
       const message = errorText(error);
-      if (name.startsWith('approve-')) await select(target);
+      if (name.startsWith('approve-') || name.startsWith('answer-')) await select(target);
       if (active.current === target) setNotice(name === 'send' ? message + ' 请先核对会话记录，再决定是否重发。' : message);
     } finally {
       if (version === sequence.current) {

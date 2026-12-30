@@ -13,16 +13,18 @@ import { Dialog, permissions, SettingsDialog } from './Settings.js';
 import { Browser } from './Browser.js';
 import { useCommandInput, type CommandActions } from './CommandInput.js';
 import { commands } from './commands.js';
+import { QuestionCard } from './QuestionCard.js';
 import { GoalBar } from './GoalBar.js';
 import { ArchivesDialog, DeleteDialog, SessionMenu } from './SessionActions.js';
 import './main.css';
+import './questions.css';
 import { ExtensionsDialog } from './Extensions.js';
 
 function ActivityDot({ activity }: { activity?: Activity }) {
   if (!activity) return null;
-  const status = activity.approvals ? '等待审批' : activity.running ? '运行中' : activity.jobs ? '后台任务运行中'
+  const status = activity.approvals ? '等待审批' : activity.questions ? '等待回答' : activity.running ? '运行中' : activity.jobs ? '后台任务运行中'
     : activity.wakePending ? '等待续轮' : activity.inputs ? '有待发消息' : '';
-  return status ? <i className={'dot ' + (activity.approvals ? 'amber' : 'blue')} aria-label={status} title={status} /> : null;
+  return status ? <i className={'dot ' + (activity.approvals || activity.questions ? 'amber' : 'blue')} aria-label={status} title={status} /> : null;
 }
 
 function when(timestamp: string) {
@@ -58,7 +60,7 @@ function Sidebar({ workspace: w, hide, show, remove }: {
         const id = project.workspaceId, current = id === selected;
         const expanded = current && collapsed !== id;
         const activities = w.activity[id] ?? [];
-        const activity = activities.find(item => item.approvals) ?? activities.find(item => item.running || item.jobs || item.inputs);
+        const activity = activities.find(item => item.approvals || item.questions) ?? activities.find(item => item.running || item.jobs || item.inputs);
         return <section key={id}>
           <div className="project-head">
             <button className="project" title={project.path} disabled={w.opening}
@@ -129,6 +131,7 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
   const demo = config.provider === 'demo', running = current.turn?.status === 'running';
   const disabled = w.offline || w.opening, sending = w.busy.includes('send'), stopping = w.busy.includes('stop');
   const { settings, review } = actions;
+  const pending = running && !w.offline ? current.questions?.find(item => item.turnId === current.turn?.id) : undefined;
   const { field, chooseSkill, canSend, fill, other, submit, stop, local } = useCommandInput(w, actions);
   return <div className="column composer-area">
     {(modal === 'skills' || modal === 'plugins') && <ExtensionsDialog project={project} tab={modal}
@@ -155,6 +158,7 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
         onClick={() => void w.act('resume', target => window.kraken.resumeFollowUps(target))}>继续队列</button>}
     </div>}
     {w.goal && <GoalBar workspace={w} goal={w.goal} />}
+    {pending && <QuestionCard key={pending.id} workspace={w} request={pending} />}
     <div className="compose">
       {field}
       <div className="compose-actions">

@@ -206,3 +206,16 @@ test('extension warnings, MCP diagnostics and hook outcomes remain visible after
     { kind: 'error', text: 'Hook · local · UserPromptSubmit · 执行失败 · Bad input' },
   ]);
 });
+
+test('question requests follow live state and snapshots without crossing sessions or surviving a cleared frame', () => {
+  const turn = { id: 'turn', status: 'running' as const };
+  const questions = [{ id: 'request', turnId: turn.id, questions: [{ question: '请选择' }] }];
+  const snapshot = { session: { id: 'session', title: '', updatedAt: '' }, turn, events: [], inputs: [], approvals: [] };
+  const first = receive(null, 'session', { type: 'snapshot', snapshot });
+  const frame = { type: 'state' as const, sessionId: 'session', turn, inputs: [], approvals: [] };
+  const pending = receive(first, 'session', { ...frame, questions });
+  assert.deepEqual(pending?.questions, questions);
+  assert.equal(receive(pending, 'session', { ...frame, sessionId: 'other' }), pending);
+  assert.deepEqual(receive(null, 'session', { type: 'snapshot', snapshot: { ...snapshot, questions } }), pending);
+  assert.equal(receive(pending, 'session', frame)?.questions, undefined);
+});

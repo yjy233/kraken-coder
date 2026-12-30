@@ -4,6 +4,8 @@ import type { Event } from '../core/types.js';
 import type { ApprovalRequest } from '../tools/registry.js';
 import type { JobInfo } from '../tools/jobs.js';
 import type { ModelProvider } from '../providers/profiles.js';
+import type { Question } from '../tools/questions.js';
+export type { Question, QuestionAnswer } from '../tools/questions.js';
 export type { ExtensionInventory } from '../extensions/inventory.js';
 
 /** Versioned transport boundary shared by browser, CLI and future IDE clients. */
@@ -40,6 +42,11 @@ export interface PendingApproval extends ApprovalRequest {
   id: string;
   turnId: string;
 }
+export interface PendingQuestion {
+  id: string;
+  turnId: string;
+  questions: Question[];
+}
 export interface PendingInput {
   id: string;
   turnId: string;
@@ -51,6 +58,7 @@ export interface SessionSnapshot {
   events: Event[];
   turn: TurnState | null;
   approvals: PendingApproval[];
+  questions?: PendingQuestion[];
   inputs: PendingInput[];
   /** Servers with background shell support include their current job list. */
   jobs?: JobInfo[];
@@ -59,6 +67,6 @@ export interface SessionSnapshot {
 export type ServerFrame =
   | { type: 'snapshot'; snapshot: SessionSnapshot }
   | { type: 'event'; sessionId: string; turnId: string; event: Event }
-  | { type: 'state'; sessionId: string; turn: TurnState | null; approvals: PendingApproval[]; inputs: PendingInput[] }
+  | { type: 'state'; sessionId: string; turn: TurnState | null; approvals: PendingApproval[]; questions?: PendingQuestion[]; inputs: PendingInput[] }
   | { type: 'jobs'; sessionId: string; jobs: JobInfo[] };
 export interface ApiError { error: { code: string; message: string } }

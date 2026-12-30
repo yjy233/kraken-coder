@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { defaults } from '../src/config.js';
 import { startAgentServer } from '../src/server/server.js';
 import { AgentClient } from '../src/client/client.js';
+import { terminalPrompts } from '../src/client/terminal-prompts.js';
 import { runRemoteTurn } from '../src/client/remote-turn.js';
 import type { Event, Provider } from '../src/core/types.js';
 
@@ -65,4 +66,37 @@ test('remote CLI rejects local permission overrides instead of silently ignoring
   await assert.rejects(exec(process.execPath, ['--import', 'tsx', resolve('src/cli.ts'), 'exec', '--server', server.url, '--approval', 'full-auto', '--message', '/files']), error => {
     assert.match((error as { stderr: string }).stderr, /owned by the server/); return true;
   });
+});
+
+test('remote CLI resumes the asking turn with ordered answers and skips when non-interactive', { timeout: 15_000 }, async t => {
+  const { client, server } = await fixture(t), session = (await client.createSession()).id;
+  const lines = ['2', '2,3', 'no extras'];
+  const answer = await runRemoteTurn({ client, session, message: '/ask', emit() {}, signal: AbortSignal.timeout(5000),
+    ...terminalPrompts(async () => lines.shift()!) });
+  assert.equal(answer, '已收到回答。English；测试、文档；no extras');
+  assert.equal(lines.length, 0);
+  const result = await exec(process.execPath, ['--import', 'tsx', resolve('src/cli.ts'), 'exec', '--message', '/ask',
+    '--server', server.url, '--session', session, '--json'], { timeout: 10_000 });
+  assert.equal(JSON.parse(result.stdout.trim().split('\n').at(-1)!).answer, '已跳过提问。');
+});
+
+test('remote CLI aborts a pending question when another client has answered it', { timeout: 5000 }, async t => {
+  const { client, server } = await fixture(t), session = (await client.createSession()).id;
+  const other = new AgentClient(server.url);
+  let interrupted = false;
+  const submitted: string[] = [];
+  client.answerQuestion = async (_session, questionId) => { submitted.push(questionId); return { ok: true }; };
+  const answer = await runRemoteTurn({ client, session, message: '/ask', emit() {}, signal: AbortSignal.timeout(4000),
+    approve: async () => false,
+    async askUser(_questions, signal) {
+      const pending = (await other.session(session)).questions![0]!;
+      const closed = new Promise<void>(resolve => signal.addEventListener('abort', () => { interrupted = true; resolve(); }, { once: true }));
+      await other.answerQuestion(session, pending.id, null);
+      await closed;
+      return null;
+    },
+  });
+  assert.equal(answer, '已跳过提问。');
+  assert.equal(interrupted, true);
+  assert.deepEqual(submitted, []);
 });

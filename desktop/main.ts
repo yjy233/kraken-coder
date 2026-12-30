@@ -72,8 +72,12 @@ const delegate = {
     emit({ type: 'activity', activity: summary() })
     if (closing || win?.isFocused() || !Notification.isSupported()) return
     for (const item of next) {
-      if (!item.approvals || old.some(x => x.sessionId === item.sessionId && x.approvals)) continue
-      const note = new Notification({ title: 'Kraken · 等待审批', body: '有一项操作需要确认，点击查看详情。' })
+      const previous = old.find(x => x.sessionId === item.sessionId)
+      const asking = item.questions && !previous?.questions
+      if (!asking && (!item.approvals || previous?.approvals)) continue
+      const note = new Notification(asking
+        ? { title: 'Kraken · 等待回答', body: '有问题需要你回答，点击查看会话。' }
+        : { title: 'Kraken · 等待审批', body: '有一项操作需要确认，点击查看详情。' })
       note.on('click', () => show({ workspaceId: id, sessionId: item.sessionId }))
       note.show()
     }
@@ -141,7 +145,7 @@ function detach() {
 }
 const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels'])
 const sessionMutations = new Set(['archiveSession', 'restoreSession', 'deleteSession'])
-const sessionCommands = new Set([...sessionMutations, 'watch', 'getGoal', 'goalAction', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'queueInput', 'removeInput', 'resumeFollowUps'])
+const sessionCommands = new Set([...sessionMutations, 'watch', 'getGoal', 'goalAction', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'answerQuestion', 'queueInput', 'removeInput', 'resumeFollowUps'])
 async function request(method: string, args: unknown[]) {
   if (closing) throw new Error('应用正在退出')
   const generation = windowGeneration

@@ -23,7 +23,7 @@ export function receive(previous: Conversation | null, id: string, frame: Server
     case 'jobs':
       return { ...previous, jobs: frame.jobs };
     case 'state':
-      return { ...previous, turn: frame.turn, inputs: frame.inputs, approvals: frame.approvals,
+      return { ...previous, turn: frame.turn, inputs: frame.inputs, approvals: frame.approvals, questions: frame.questions,
         ...(frame.turn?.status === 'running' ? {} : noDeltas) };
     case 'event': {
       const { event } = frame;

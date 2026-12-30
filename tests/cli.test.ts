@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { terminalPrompts } from '../src/client/terminal-prompts.js';
 import { defaults, loadConfig, saveRuntimeEnv, saveTimeoutEnv, validateConfig } from '../src/config.js';
 const exec = promisify(execFile);
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('KRAKEN_') && key !== 'OPENAI_API_KEY'));
@@ -67,4 +68,41 @@ test('runtime settings preserve dotenv credentials and load through CLI with fla
   await writeFile(path, multiline);
   assert.throws(() => saveTimeoutEnv(path, { requestTimeoutMs: 1, turnTimeoutMs: 2 }), /无法安全更新/);
   assert.equal(await readFile(path, 'utf8'), multiline);
+});
+
+test('CLI validates choices, allows custom text and strips terminal controls from questions', async () => {
+  const lines = ['1,2', '3', '0', ' custom ', '2,2', '1，2,0', 'more', '', 'x'.repeat(1001), 'done'];
+  const prompts: string[] = [];
+  const { askUser } = terminalPrompts(async prompt => { prompts.push(prompt); return lines.shift()!; });
+  const options = [{ label: 'A', description: 'first' }, { label: 'B' }];
+  const answers = await askUser([
+    { question: '\x1b[31mWhich?\n', options },
+    { question: 'Deliverables?', options, multiSelect: true },
+    { question: 'Notes?' },
+  ], new AbortController().signal);
+  assert.deepEqual(answers, [{ selected: [], text: 'custom' }, { selected: ['A', 'B'], text: 'more' }, { selected: [], text: 'done' }]);
+  assert.equal(lines.length, 0);
+  assert.match(prompts[0]!, /A — first/);
+  assert.doesNotMatch(prompts[0]!, /\x1b/);
+});
+
+test('CLI keeps answers and concurrent approvals separate, and /skip discards the whole group', async () => {
+  const lines = ['y', '/skip', 'n'];
+  const terminal = terminalPrompts(async prompt => {
+    assert.equal(prompt.includes('批准本次操作'), lines.length === 1);
+    await Promise.resolve();
+    return lines.shift()!;
+  });
+  const signal = new AbortController().signal;
+  const ask = terminal.askUser([{ question: 'First?' }, { question: 'Second?' }], signal);
+  const approve = terminal.approve({ name: 'shell', effect: 'shell', preview: 'pwd' }, signal);
+  assert.deepEqual(await Promise.all([ask, approve]), [null, false]);
+});
+
+test('non-interactive CLI declines questions without inventing answers or prompting on stdout', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kraken-cli-ask-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const result = await cli(['exec', '--cwd', root, '--provider', 'demo', '--message', '/ask', '--json']);
+  const events = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(events.at(-1).answer, '已跳过提问。');
+  assert.doesNotMatch(result.stderr, /选择一个编号/);
 });

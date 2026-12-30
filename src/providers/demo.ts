@@ -91,6 +91,18 @@ export class DemoProvider implements Provider {
     const results = turn.filter(m => m.role === 'tool');
     const last = results.at(-1);
     if (last && JSON.parse(last.content).ok === false) return { content: `演示停止：${JSON.parse(last.content).error}` };
+    if (input === '/ask') {
+      if (!tools?.some(tool => tool.name === 'ask_user_question')) return { content: '请在支持交互提问的客户端中运行 /ask。' };
+      if (!last) return call('ask_user_question', { questions: [
+        { header: '界面语言', question: '界面使用哪种语言？', options: [{ label: '中文' }, { label: 'English' }] },
+        { header: '交付内容', question: '需要交付哪些内容？', multiSelect: true, options: [{ label: '代码' }, { label: '测试' }, { label: '文档' }] },
+        { header: '补充说明', question: '还有哪些要求？没有可以填写“无”。' },
+      ] });
+      const result = JSON.parse(last.content).result;
+      if (result.cancelled) return { content: '已跳过提问。' };
+      return { content: '已收到回答。' + result.answers.map((a: { selected: string[]; text?: string }) =>
+        [...a.selected, a.text].filter(Boolean).join('、')).join('；') };
+    }
     if (input === '/fix') {
       if (results.length === 3) {
         const baseline = JSON.parse(last!.content).result;

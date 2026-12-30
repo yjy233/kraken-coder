@@ -1,7 +1,8 @@
 import { AgentClient, AgentClientError } from './client.js';
 import type { Emit, Event } from '../core/types.js';
 import type { Approve } from '../tools/registry.js';
-import type { PendingApproval, TurnState } from '../server/protocol.js';
+import type { AskUser } from '../tools/questions.js';
+import type { PendingApproval, PendingQuestion, TurnState } from '../server/protocol.js';
 
 function deferred() {
   let resolve!: () => void, reject!: (error: unknown) => void;
@@ -11,9 +12,9 @@ function deferred() {
 
 /** Terminal adapter: the server owns execution; this client only observes and replies. */
 export async function runRemoteTurn(options: {
-  client: AgentClient; session: string; message: string; emit: Emit; approve: Approve; signal: AbortSignal;
+  client: AgentClient; session: string; message: string; emit: Emit; approve: Approve; askUser?: AskUser; signal: AbortSignal;
 }): Promise<string> {
-  const { client, session, emit, approve, signal } = options;
+  const { client, session, emit, approve, askUser, signal } = options;
   signal.throwIfAborted();
   const subscription = new AbortController();
   const ready = deferred(), finished = deferred();
@@ -24,21 +25,27 @@ export async function runRemoteTurn(options: {
   const earlyEvents = new Map<string, Event[]>();
   const prompts = new Map<string, AbortController>(), seen = new Set<string>();
   const initialTimeout = setTimeout(() => subscription.abort(new Error('Connecting to agent server timed out')), 15_000);
-  const reconcile = (turn: TurnState | null, pending: PendingApproval[]): void => {
+  let pending: (PendingApproval | PendingQuestion)[] = [];
+  const reconcile = (turn: TurnState | null): void => {
     if (turn) turns.set(turn.id, turn);
     const ids = new Set(pending.map(item => item.id));
     for (const [id, controller] of prompts) if (!ids.has(id)) { controller.abort(); prompts.delete(id); }
-    // Never answer approvals from a different client's active turn.
+    // Never reply to prompts from a different client's active turn.
     for (const request of pending) if (request.turnId === expected && !seen.has(request.id)) {
       seen.add(request.id);
       const controller = new AbortController(); prompts.set(request.id, controller);
-      const approvalSignal = AbortSignal.any([controller.signal, subscription.signal, signal]);
+      const promptSignal = AbortSignal.any([controller.signal, subscription.signal, signal]);
       void (async () => {
         try {
-          const decision = await approve(request, approvalSignal);
-          if (!approvalSignal.aborted) await client.approve(session, request.id, decision === true || decision === 'remember', decision === 'remember');
+          if ('questions' in request) {
+            const answers = askUser ? await askUser(request.questions, promptSignal) : null;
+            if (!promptSignal.aborted) await client.answerQuestion(session, request.id, answers);
+            return;
+          }
+          const decision = await approve(request, promptSignal);
+          if (!promptSignal.aborted) await client.approve(session, request.id, decision === true || decision === 'remember', decision === 'remember');
         } catch (error) {
-          if (!approvalSignal.aborted && !(error instanceof AgentClientError && error.status === 409)) {
+          if (!promptSignal.aborted && !(error instanceof AgentClientError && error.status === 409)) {
             finished.reject(error);
           }
         } finally { prompts.delete(request.id); }
@@ -50,13 +57,12 @@ export async function runRemoteTurn(options: {
       else finished.reject(new Error(own.error || `Turn ${own.status}`));
     }
   };
-  let pending: PendingApproval[] = [];
   const watching = client.watchSession(session, frame => {
-    if (frame.type === 'snapshot') {
-      clearTimeout(initialTimeout); ready.resolve(); pending = frame.snapshot.approvals;
-      reconcile(frame.snapshot.turn, pending);
-    } else if (frame.type === 'state') {
-      pending = frame.approvals; reconcile(frame.turn, pending);
+    if (frame.type === 'snapshot' || frame.type === 'state') {
+      if (frame.type === 'snapshot') { clearTimeout(initialTimeout); ready.resolve(); }
+      const state = frame.type === 'snapshot' ? frame.snapshot : frame;
+      pending = [...state.approvals, ...(state.questions ?? [])];
+      reconcile(state.turn);
     } else if (frame.type === 'event') {
       if (frame.turnId === expected) emit(frame.event);
       else if (!expected) earlyEvents.set(frame.turnId, [...(earlyEvents.get(frame.turnId) ?? []), frame.event]);
@@ -81,7 +87,7 @@ export async function runRemoteTurn(options: {
     for (const event of earlyEvents.get(expected) ?? []) emit(event);
     earlyEvents.clear();
     if (signal.aborted) cancel();
-    reconcile(null, pending);
+    reconcile(null);
     await finished.promise;
     return answers.get(expected) ?? '';
   } finally {

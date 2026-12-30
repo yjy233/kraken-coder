@@ -1,4 +1,4 @@
-import type { ServerFrame, SessionSummary, TurnState, PendingInput, ExtensionInventory } from '../src/server/protocol.js'
+import type { ServerFrame, SessionSummary, TurnState, PendingInput, ExtensionInventory, QuestionAnswer } from '../src/server/protocol.js'
 export type { ServerFrame, SessionSummary, TurnState, PendingInput, ExtensionInventory }
 export type ExtensionKind = 'skill' | 'plugin'
 export type ExtensionAction = 'enable' | 'disable' | 'remove'
@@ -15,7 +15,7 @@ export type Settings = {
 }
 export type Project = { workspaceId: string; name: string; path: string; lastSession?: string; settings: Settings }
 export type Target = { workspaceId: string; sessionId: string }
-export type Activity = { sessionId: string; running: boolean; approvals: number; jobs: number; inputs: number; wakePending: boolean }
+export type Activity = { sessionId: string; running: boolean; approvals: number; questions?: number; jobs: number; inputs: number; wakePending: boolean }
 export type ActivityMap = Record<string, Activity[]>
 export type BrowserState = {
   url: string; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string; agent?: string
@@ -60,6 +60,7 @@ export interface DesktopBridge {
   goalAction(target: Target, action: GoalAction, objective?: string): Promise<void>
   startTurn(target: Target, message: string): Promise<TurnState>
   approve(target: Target, approvalId: string, approved: boolean): Promise<void>
+  answerQuestion(target: Target, questionId: string, answers: QuestionAnswer[] | null): Promise<void>
   cancelTurn(target: Target, turnId: string): Promise<void>
   agentAction(target: Target, turnId: string, agentId: string, action: 'send' | 'followup' | 'interrupt', message?: string): Promise<void>
   cancelJob(target: Target, jobId: string): Promise<void>

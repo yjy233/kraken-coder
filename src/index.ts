@@ -3,6 +3,7 @@ export { defaults, loadConfig, validateConfig, type Config } from './config.js';
 export type * from './core/types.js';
 export { algorithms } from './learning/index.js';
 export { ToolRegistry, type Tool, type Approve, type ApprovalRequest, type ApprovalDecision } from './tools/registry.js';
+export type { AskUser } from './tools/questions.js';
 export { Workspace } from './tools/workspace.js';
 export { SessionStore, readSession, listSessions } from './session/store.js';
 export { DemoProvider } from './providers/demo.js';

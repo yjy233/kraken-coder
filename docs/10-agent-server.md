@@ -112,7 +112,7 @@ flowchart LR
 | `POST /settings` | 可单独提交 `approval`，也可提交两个时限字段、`contextWindowTokens` 和 `contextCompactRatio` | 保存到环境文件，从下一轮生效 |
 | `GET /sessions` | — | `{ sessions }`，当前工作区与 Provider 匹配的会话 |
 | `POST /sessions` | `{}` | `{ session }`，创建并持久化一个空会话 |
-| `GET /sessions/:id` | — | `SessionSnapshot`：会话、可见事件、回合状态、待审批项、待发消息与后台命令列表 `jobs` |
+| `GET /sessions/:id` | — | `SessionSnapshot`：会话、可见事件、回合状态、待审批项、待回答的问题、待发消息与后台命令列表 `jobs` |
 | `GET /sessions/:id/events` | — | SSE：先发送完整快照，随后发送事件与状态变化 |
 | `POST /sessions/:id/turns` | `{ "message": "..." }` | HTTP 202 与 `{ turn }`，后台开始执行 |
 | `POST /sessions/:id/turns/:turnId/cancel` | `{}` | 请求取消，最终状态通过事件流确认 |
@@ -121,6 +121,7 @@ flowchart LR
 | `POST /sessions/:id/inputs` | `{ turnId, kind: "steer" \| "follow_up", message }` | 将消息加入当前回合的待发队列 |
 | `POST /sessions/:id/inputs/:inputId/remove` | `{}` | 移除还未送达的消息 |
 | `POST /sessions/:id/inputs/resume` | `{}` | 空闲时启动第一条暂停的 follow-up |
+| `POST /sessions/:id/questions/:questionId` | `{ answers }`，按题目顺序传入回答数组，或用 `null` 跳过整组 | 返回 `{ ok: true }`。无效回答返回 `400` 并保留问题，重复或过期提交返回 `409` |
 | `POST /sessions/:id/approvals/:approvalId` | `{ "approved": true }`，可选 `"remember": true` | `false` 拒绝。只有待审项含服务端生成的 `commandPrefix` 且用户批准时才能记住 |
 
 `202` 只表示接受了任务，不能当作完成。回合状态为 `running`、`completed`、`cancelled` 或 `failed`。拒绝某个工具审批会作为工具结果反馈给模型；它不必然使整个回合失败。
@@ -182,3 +183,22 @@ Web 可随时查看并处理运行中的会话；当前 CLI 适配器在提交�
 扩展的第一步是作为另一个客户端：在 extension host 内使用 `AgentClient`，把状态转给 Webview，接收用户输入、审批和取消动作。工作区由服务器选择，扩展无需再实现模型循环、存储和工具执行。
 
 之后再按需求补充服务启动/发现与退出管理、多工作区路由、协议能力协商、选区/文件引用、编辑器跳转和 diff 视图。若需要网络不稳定环境或跨机器运行，还应单独设计提交幂等、事件游标及身份权限。它们都是后续工作，当前 Web 和 CLI 接口不代表这些扩展已完成。
+
+## 向用户提问
+
+模型调用 [`ask_user_question`](../src/tools/questions.ts) 时，根 Agent 暂停当前工具调用。每组有 1–4 道题，每题可省略 `options` 接受纯文本，或提供 2–6 个不同选项。`multiSelect` 默认为 `false`。客户端从快照和 `state` 帧的 `questions` 读取待答请求，每项包含 `id`、`turnId` 和题目数组 `questions`。字段缺省表示当前没有待答请求。服务进程仍在运行时，客户端重新连接可找回问题。
+
+在 Demo 模式发送 `/ask`，再用界面回答，或通过 `AgentClient` 提交同样的三项数据。
+
+```js
+const [request] = (await client.session(sessionId)).questions ?? [];
+if (request) await client.answerQuestion(sessionId, request.id, [
+  { selected: ['中文'] },
+  { selected: ['代码', '测试'], text: '补充运行示例' },
+  { selected: [], text: '兼容 macOS' },
+]);
+```
+
+`selected` 保存原始选项标签。单选题可以改填文字，多选题允许同时补充文字，每题文字最多 1000 个字符。服务端仅接受本会话尚未处理的问题 ID。回答以工具结果进入模型上下文和会话历史，不能批准文件修改或命令。传 `null` 会让模型收到 `{ cancelled: true }`。停止回合、整轮超时或关闭服务会撤销等待，旧 ID 随即失效。
+
+交互式 CLI 输入 `/skip` 可跳过整组，非交互 CLI 自动跳过。嵌入 `runTurn` 时传 `askUser(questions, signal)` 提供交互，未传时不注册该工具。子 Agent 和后台命令触发的续轮不直接发起提问。

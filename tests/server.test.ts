@@ -157,6 +157,47 @@ test('agent-server: stopped follow-ups stay paused across an explicit queue hand
   assert.deepEqual(requests, ['wait', 'unrelated task', 'after cancellation']);
 });
 
+test('agent-server: questions survive SSE reconnect, accept answers once and can be skipped', async t => {
+  const f = await fixture(t), client = new AgentClient(f.server.url);
+  const id = await f.create(), other = await f.create(), stream = await watch(f.server, id);
+  t.after(() => stream.close());
+  const turn = await client.startTurn(id, '/ask');
+  const pending = await until(() => stream.frames.flatMap(frame => frame.type === 'state' ? frame.questions ?? [] : []),
+    requests => requests.length > 0);
+  const question = pending[0]!;
+  assert.equal(question.turnId, turn.id);
+  assert.deepEqual(question.questions.map(q => q.header), ['界面语言', '交付内容', '补充说明']);
+  const reconnect = await watch(f.server, id);
+  try {
+    const frame = reconnect.frames[0];
+    assert.equal(frame?.type, 'snapshot');
+    assert.deepEqual(frame.snapshot.questions, [question]);
+    assert.deepEqual(frame.snapshot.approvals, []);
+  } finally { await reconnect.close(); }
+  const path = `/sessions/${id}/questions/${question.id}`;
+  for (const body of [{}, { approved: true }, { answers: null, remember: true }, { answers: [] }]) {
+    assert.equal((await f.request(path, body)).status, 400);
+  }
+  await assert.rejects(client.answerQuestion(other, question.id, null), { status: 409, code: 'stale_question' });
+  assert.deepEqual((await client.session(id)).questions, [question]);
+  const answers = [{ selected: ['中文'] }, { selected: ['代码', '文档'], text: '截图' }, { selected: [], text: '保留 <标签>' }];
+  assert.deepEqual(await client.answerQuestion(id, question.id, answers), { ok: true });
+  await assert.rejects(client.answerQuestion(id, question.id, null), { status: 409, code: 'stale_question' });
+  const result = await f.settled(id);
+  assert.equal(result.turn?.id, turn.id);
+  assert.equal(result.turn?.status, 'completed');
+  assert.deepEqual(result.questions ?? [], []);
+  assert.match(eventMessages(result.events).at(-1)!.content, /中文.*代码.*文档.*截图.*保留 <标签>/);
+  await until(() => stream.frames, frames => frames.some(frame =>
+    frame.type === 'state' && frame.turn?.status === 'completed' && !frame.questions?.length));
+  await client.startTurn(id, '/ask');
+  const again = await until(() => client.session(id), s => !!s.questions?.length);
+  await client.answerQuestion(id, again.questions![0]!.id, null);
+  const skipped = await f.settled(id);
+  assert.equal(skipped.turn?.status, 'completed');
+  assert.match(eventMessages(skipped.events).at(-1)!.content, /已跳过提问/);
+});
+
 test('agent-server: real Demo read, live events, reconnect, persistence and multi-turn history', async t => {
   const f = await fixture(t);
   await writeFile(join(f.root, 'hello.txt'), 'hello-server');

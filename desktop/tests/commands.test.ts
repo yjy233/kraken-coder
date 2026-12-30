@@ -13,7 +13,7 @@ test('client commands preserve the full goal, accept goal controls, and keep inv
 });
 
 test('file paths, unknown commands, slash-like prose and Demo inputs still reach the provider', () => {
-  for (const message of ['/agents', '/files', '/read README.md', '/search TODO', '/skill example', '/fix',
+  for (const message of ['/agents', '/ask', '/files', '/read README.md', '/search TODO', '/skill example', '/fix',
     '/model/foo', '/usr/bin/env', '/archive.txt', '运行 /new', '/unknown', '/delete-me']) {
     assert.equal(parseCommand(message), undefined);
   }
@@ -23,6 +23,8 @@ test('palette matches command prefixes only, gives Demo-specific options and com
   assert.equal(commands(false).some(([name]) => name === '/files'), false);
   assert.deepEqual(suggestions('/fi', true).map(([name]) => name), ['/files', '/fix']);
   assert.deepEqual(suggestions('/fi', false), []);
+  assert.deepEqual(suggestions('/ask', true).map(([name]) => name), ['/ask']);
+  assert.deepEqual(suggestions('/ask', false), []);
   assert.deepEqual(suggestions('/goal ', true), []);
   assert.deepEqual(suggestions('a/goal', true), []);
   assert.equal(new Set(commands(true).map(([name]) => name)).size, commands(true).length);

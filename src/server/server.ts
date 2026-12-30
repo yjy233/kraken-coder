@@ -163,6 +163,11 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
         fields(await body(req), []);
         json(res, 200, await service.cancelJob(id, jobCancel[1]!)); return;
       }
+      const question = /^questions\/([^/]+)$/.exec(tail ?? '');
+      if (req.method === 'POST' && question) {
+        const input = await body(req); fields(input, ['answers']);
+        json(res, 200, await service.answerQuestion(id, question[1]!, input.answers)); return;
+      }
       const approval = /^approvals\/([^/]+)$/.exec(tail ?? '');
       if (req.method === 'POST' && approval) {
         const input = await body(req); fields(input, ['approved', 'remember']);

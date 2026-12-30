@@ -3,7 +3,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   ArrowDown, Check, ChevronRight, CircleAlert, CircleDashed, Copy, FileCode2, FileText,
-  FolderSearch, Globe, ListChecks, Target, LoaderCircle, PencilLine, Search, TerminalSquare, Wrench, X,
+  FolderSearch, Globe, ListChecks, MessageCircleQuestion, Target, LoaderCircle, PencilLine, Search, TerminalSquare, Wrench, X,
 } from 'lucide-react';
 import { pretty, type Item, type Timeline, type ToolItem } from './session.js';
 import type { Workspace } from './useWorkspace.js';
@@ -12,7 +12,7 @@ import { AgentCard } from './AgentCard.js';
 
 const toolLabels: Record<string, string> = {
   hook: '运行插件 Hook', mcp_list_tools: '列出 MCP 工具', mcp_call_tool: '调用 MCP 工具',
-  goal_report: '更新目标进度', browser: '操作浏览器',
+  ask_user_question: '向你提问', goal_report: '更新目标进度', browser: '操作浏览器',
   apply_patch: '应用补丁', read_file: '读取文件', search: '搜索代码', list_files: '查看文件列表',
   update_plan: '更新计划', read_skill: '读取技能', project_instructions: '读取项目指令',
   shell: '运行命令', cancel_job: '停止后台任务', wait_job: '查看后台任务',
@@ -21,7 +21,7 @@ const toolLabels: Record<string, string> = {
 };
 const toolIcons = new Map([
   ['apply_patch', PencilLine], ['read_file', FileText], ['search', Search], ['list_files', FolderSearch],
-  ['goal_report', Target], ['browser', Globe], ['shell', TerminalSquare], ['update_plan', ListChecks],
+  ['ask_user_question', MessageCircleQuestion], ['goal_report', Target], ['browser', Globe], ['shell', TerminalSquare], ['update_plan', ListChecks],
 ]);
 const jobStatus = {
   running: '运行中', succeeded: '已完成', failed: '失败', timed_out: '超时', cancelled: '已停止', unknown: '结果未知',
@@ -29,6 +29,14 @@ const jobStatus = {
 function toolDescription(item: ToolItem) {
   try {
     const args = JSON.parse(item.args);
+    if (item.name === 'ask_user_question') {
+      if (item.result) {
+        const { result } = JSON.parse(item.result);
+        if (result?.cancelled) return '已跳过';
+        if (Array.isArray(result?.answers)) return '已回答 ' + result.answers.length + ' 个问题';
+      }
+      return Array.isArray(args.questions) ? args.questions.length + ' 个问题' : '';
+    }
     if (item.name === 'mcp_list_tools' || item.name === 'mcp_call_tool') return [args.server, args.tool].filter(Boolean).join(' · ');
     if (item.name === 'goal_report') return String(args.reason ?? '');
     if (item.name === 'browser') {
@@ -136,7 +144,7 @@ export function Transcript({ workspace: w, timeline }: { workspace: Workspace; t
           item={item} demo={demo} workspace={w} />)}
         {current.reasoning && <details className="reason" open><summary><ChevronRight className="caret" />模型思考</summary><div>{current.reasoning}</div></details>}
         {current.answer && <Answer text={current.answer} live />}
-        {running && !w.offline && !current.answer && !current.reasoning && <div className="working">
+        {running && !w.offline && !current.answer && !current.reasoning && !current.questions?.length && <div className="working">
           {current.approvals.length ? <><CircleAlert />等待审批</> : <><LoaderCircle className="spin" />正在处理…</>}
         </div>}
         {current.turn?.status === 'failed' && current.turn.error && timeline.items.at(-1)?.kind !== 'error'

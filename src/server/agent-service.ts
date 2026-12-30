@@ -11,9 +11,10 @@ import type { Event, Message, Provider } from '../core/types.js';
 import { Workspace } from '../tools/workspace.js';
 import { ShellJobs, type JobResult } from '../tools/jobs.js';
 import { describeExtensions, extensionInventory } from '../extensions/inventory.js';
+import { parseAnswers, type AskUser, type QuestionAnswer } from '../tools/questions.js';
 import type { ApprovalDecision, Approve } from '../tools/registry.js';
 import { changeSession, listSessions, readSession, SessionStore, sessionId, sessionProvidersMatch, type RecordLine } from '../session/store.js';
-import type { ExtensionInventory, ModelSelection, PendingApproval, PendingInput, ServerFrame, ServerInfo, ServerSettings, SessionSnapshot, SessionSummary, TurnState } from './protocol.js';
+import type { ExtensionInventory, ModelSelection, PendingApproval, PendingQuestion, PendingInput, ServerFrame, ServerInfo, ServerSettings, SessionSnapshot, SessionSummary, TurnState } from './protocol.js';
 
 export interface AgentServiceOptions {
   config: Config;
@@ -38,6 +39,7 @@ export interface SessionActivity {
   sessionId: string;
   running: boolean;
   approvals: number;
+  questions?: number;
   jobs: number;
   inputs: number;
   wakePending: boolean;
@@ -69,6 +71,7 @@ export interface AgentService {
   cancelTurn(id: string, turnId: string): Promise<Ok>;
   cancelJob(id: string, jobId: string): Promise<Ok>;
   agentAction(id: string, turnId: unknown, agentId: unknown, action: unknown, message?: unknown): Promise<Ok>;
+  answerQuestion(id: string, questionId: string, answers: unknown): Promise<Ok>;
   approve(id: string, approvalId: string, approved: unknown, remember?: unknown): Promise<Ok>;
   /** Synchronously deliver the current snapshot. Unsubscribing never cancels work. */
   subscribe(id: string, listener: Listener): () => void;
@@ -80,12 +83,14 @@ export interface AgentService {
 export class AgentServiceError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
+interface QuestionWaiter { request: PendingQuestion; settle(answers: QuestionAnswer[] | null): void }
 interface ApprovalWaiter { approval: PendingApproval; settle(decision: ApprovalDecision): void }
 interface LiveSession {
   turn: TurnState;
   wakingForJob?: string;
   runtime?: AgentRuntime;
   controller: AbortController;
+  questions: Map<string, QuestionWaiter>;
   approvals: Map<string, ApprovalWaiter>;
   inputs: PendingInput[];
   followUpsPaused: boolean;
@@ -196,13 +201,15 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     if (!meta || meta.type !== 'session.created' || meta.id !== id || meta.workspace !== workspace || !sessionProvidersMatch(meta.provider, providerName)) fail(409, 'session_mismatch', 'Session belongs to a different workspace/provider/model');
     return records;
   };
+  const pendingQuestions = (state?: LiveSession) => state?.questions.size
+    ? { questions: [...state.questions.values()].map(item => item.request) } : {};
   const pending = (state?: LiveSession): PendingApproval[] => [...(state?.approvals.values() ?? [])].map(item => item.approval);
   for (const { session, inputs } of options.pausedQueues ?? []) {
     const records = recordsFor(session.id), turn = previousTurn(records);
     if (!turn || records.at(-1)?.time !== session.updatedAt || live.has(session.id)) {
       throw new Error('Paused queue does not match the latest session snapshot');
     }
-    live.set(session.id, { turn, controller: new AbortController(), approvals: new Map(),
+    live.set(session.id, { turn, controller: new AbortController(), approvals: new Map(), questions: new Map(),
       inputs: structuredClone(inputs), followUpsPaused: true });
   }
   const snapshot = (id: string): SessionSnapshot => {
@@ -210,7 +217,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     return {
       session: summary(id, records),
       events: records.flatMap(r => { const event = visible(r.event); return event ? [event] : []; }),
-      turn: state ? { ...state.turn } : previousTurn(records), approvals: structuredClone(pending(state)),
+      turn: state ? { ...state.turn } : previousTurn(records), approvals: structuredClone(pending(state)), ...structuredClone(pendingQuestions(state)),
       inputs: structuredClone(state?.inputs ?? []), jobs: jobs.list(id),
     };
   };
@@ -234,9 +241,23 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     drainJobWakes();
   });
   const publishState = (id: string, state: LiveSession): void => {
-    publish(id, { type: 'state', sessionId: id, turn: state.turn, approvals: pending(state), inputs: state.inputs });
+    publish(id, { type: 'state', sessionId: id, turn: state.turn, approvals: pending(state), ...pendingQuestions(state), inputs: state.inputs });
     notifyActivity();
   };
+  const requestQuestions = (id: string, state: LiveSession): AskUser => (questions, signal) => new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const request = { id: randomUUID(), turnId: state.turn.id, questions };
+    const settle = (answers: QuestionAnswer[] | null): void => {
+      if (!state.questions.delete(request.id)) return;
+      signal.removeEventListener('abort', abort);
+      publishState(id, state);
+      if (signal.aborted) reject(signal.reason); else resolve(answers);
+    };
+    const abort = (): void => settle(null);
+    state.questions.set(request.id, { request, settle });
+    signal.addEventListener('abort', abort, { once: true });
+    publishState(id, state);
+  });
   const requestApproval = (id: string, state: LiveSession): Approve => (request, signal) => new Promise<ApprovalDecision>((resolveApproval, reject) => {
     signal.throwIfAborted();
     const approval: PendingApproval = { id: randomUUID(), turnId: state.turn.id, ...request };
@@ -256,7 +277,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     const previous = live.get(id);
     if (typeof message === 'string') pausedJobWakes.delete(id);
     const state: LiveSession = {
-      turn: { id: randomUUID(), status: 'running' }, controller: new AbortController(), approvals: new Map(),
+      turn: { id: randomUUID(), status: 'running' }, controller: new AbortController(), approvals: new Map(), questions: new Map(),
       wakingForJob: typeof message === 'string' ? undefined : message.job_id,
       inputs: previous?.inputs ?? [], followUpsPaused: previous?.followUpsPaused ?? false,
     };
@@ -277,6 +298,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
           config: { ...config }, workspace, home, session: id, turnId: state.turn.id,
           apiKey: credential, disableCommandRules: options.isolated, hostTools: options.hostTools, hostCatalog: options.hostCatalog,
           allowShell: options.allowShell, provider: providerOverride, emit, approve: requestApproval(id, state), takeSteering,
+          askUser: requestQuestions(id, state),
           onRuntime: runtime => { state.runtime = runtime; },
           jobTools: jobs.perSession(id, state.turn.id), takeJobResults: () => jobs.pending(id),
           publishJob: jobId => jobs.publish(id, jobId), acknowledgeJob: jobId => jobs.acknowledge(id, jobId),
@@ -291,6 +313,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
           pausedJobWakes.add(id);
           state.followUpsPaused = state.inputs.some(item => item.kind === 'follow_up');
         }
+        for (const waiter of state.questions.values()) waiter.settle(null);
         for (const waiter of state.approvals.values()) waiter.settle(false);
         publishState(id, state);
         active = undefined;
@@ -441,7 +464,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
         const running = state.turn.status === 'running', approvals = state.approvals.size, inputs = state.inputs.length;
         const pending = bySession.get(sessionId);
         if (running || approvals || inputs || pending) {
-          result.push({ sessionId, running, approvals, inputs, jobs: pending?.jobs ?? 0, wakePending: pending?.wakePending ?? false });
+          result.push({ sessionId, running, approvals, inputs, ...(state.questions.size ? { questions: state.questions.size } : {}), jobs: pending?.jobs ?? 0, wakePending: pending?.wakePending ?? false });
         }
       }
       return result;
@@ -520,6 +543,16 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
         fail(409, 'wake_started', '后续回合已启动，可停止当前回合。');
       }
       if (!jobs.cancel(id, jobId)) fail(409, 'stale_job', '任务已结束或不存在。');
+      return { ok: true };
+    },
+    async answerQuestion(id, questionId, answers) {
+      recordsFor(id);
+      const waiter = live.get(id)?.questions.get(questionId);
+      if (!waiter) return fail(409, 'stale_question', 'Question was already answered or cancelled');
+      let parsed: QuestionAnswer[] | null;
+      try { parsed = parseAnswers(waiter.request.questions, answers); }
+      catch (error) { return fail(400, 'invalid_answer', error instanceof Error ? error.message : 'Invalid answer'); }
+      waiter.settle(parsed);
       return { ok: true };
     },
     async approve(id, approvalId, approved, remember = false) {

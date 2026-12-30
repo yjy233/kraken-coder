@@ -13,7 +13,7 @@ const policyHelp = {
   'workspace-write': '直接应用工作区补丁，运行命令前请你确认。',
 };
 const state = {
-  client: null, info: null, sessions: [], selectedId: null, events: [], turn: null, approvals: [], inputs: [], jobs: [],
+  client: null, info: null, sessions: [], selectedId: null, events: [], turn: null, approvals: [], questions: [], inputs: [], jobs: [],
   delta: '', reasoningDelta: '', stream: null, generation: 0, connected: false,
   submitting: false, creating: false, cancelling: false, settingsBusy: false, pendingApprovals: new Set(),
   connection: 'connecting', notice: '',
@@ -79,7 +79,7 @@ function configure(info) {
     button.querySelector('strong').textContent = prompts[i][1];
     button.querySelector('.suggestion-detail').textContent = prompts[i][2];
   });
-  if (info.provider === 'demo') text('composer-caption', '离线 Demo 可用 /agents、/files、/read 或 /search。');
+  if (info.provider === 'demo') text('composer-caption', '离线 Demo 可用 /ask、/agents、/files、/read 或 /search。');
   $('composer-caption').hidden = info.provider !== 'demo';
 }
 function renderSessions() {
@@ -145,6 +145,7 @@ function renderControls() {
   $('open-extensions').disabled = !state.connected;
   $('open-model-picker').disabled = !state.connected || state.submitting || state.creating;
   syncAgentControls();
+  renderQuestion();
   $('message-input').placeholder = running ? '补充要求，或排到下一轮…' : '发消息，或描述一个编程任务…';
 }
 function currentTurnEvents() {
@@ -319,9 +320,10 @@ function renderInspector() {
   renderAgents();
   const events = currentTurnEvents();
   const running = isRunning();
-  const waiting = state.approvals.length > 0;
+  const waiting = state.approvals.length || state.questions.length;
   const status = state.turn?.status;
-  const statusInfo = waiting ? ['等待你的审批', '确认工具操作后，Agent 将继续执行。', '◇']
+  const statusInfo = state.questions.length ? ['等待你的回答', '回答或跳过提问后，Agent 将继续当前任务。', '?']
+    : state.approvals.length ? ['等待你的审批', '确认工具操作后，Agent 将继续执行。', '◇']
     : running ? ['正在执行', 'Agent 正在分析任务并调用工具。', '◌']
     : state.jobs.some(job => job.status === 'running') ? ['后台命令运行中', '可在下方查看或停止命令。', '◌']
     : status === 'completed' ? ['执行完成', '本回合已完成，可以继续对话。', '✓']
@@ -515,7 +517,7 @@ function liveItems() {
   const items = [], id = nextReplyId ?? state.events.length;
   if (state.reasoningDelta) items.push({ type: 'reasoning', id, content: state.reasoningDelta, open: true, generating: !state.delta });
   if (state.delta) items.push({ type: 'message', id, role: 'assistant', content: state.delta, streaming: true });
-  else if (isRunning() && nextReplyId !== undefined && !state.approvals.length && !state.reasoningDelta) items.push({ type: 'thinking' });
+  else if (isRunning() && nextReplyId !== undefined && !state.approvals.length && !state.questions.length && !state.reasoningDelta) items.push({ type: 'thinking' });
   if (state.turn?.status === 'failed' && !state.events.some(e => e.type === 'turn.failed' && e.error === state.turn.error)) {
     items.push({ type: 'notice', error: true, content: `执行失败：${state.turn.error || '请检查服务端日志'}` });
   }
@@ -596,6 +598,104 @@ function scheduleConversationRender() {
   conversationRenderQueued = true;
   requestAnimationFrame(() => { conversationRenderQueued = false; renderRows(liveItems(), historyLength); });
 }
+function questionField(question, index) {
+  const field = node('fieldset', 'question-field');
+  const legend = node('legend');
+  const hint = question.multiSelect ? '多选' : question.options ? '单选' : '文字回答';
+  legend.append(node('small', '', [index + 1, question.header, hint].filter(Boolean).join(' · ')), question.question);
+  field.append(legend);
+  const choices = node('div', 'question-choices');
+  function choice(label, description) {
+    const row = node('label'), input = node('input');
+    input.type = question.multiSelect ? 'checkbox' : 'radio';
+    input.name = `answer-${index}`;
+    input.value = label;
+    const caption = node('span', '', label);
+    if (description) caption.append(node('small', '', description));
+    row.append(input, caption);
+    choices.append(row);
+    return input;
+  }
+  const options = (question.options ?? []).map(option => choice(option.label, option.description));
+  const other = options.length && !question.multiSelect ? choice('自定义') : null;
+  if (options.length) field.append(choices);
+  const custom = node('textarea');
+  custom.placeholder = !options.length ? '填写你的回答' : other ? '或输入自定义回答' : '其他选择或补充说明（可选）';
+  custom.setAttribute('aria-label', custom.placeholder);
+  custom.rows = options.length ? 1 : 2;
+  custom.maxLength = 1000;
+  if (other) custom.addEventListener('input', () => { other.checked = true; });
+  field.append(custom);
+  return { field, read() {
+    const selected = options.filter(input => input.checked).map(input => input.value);
+    const text = !other || other.checked ? custom.value.trim() : '';
+    return { selected, ...(text ? { text } : {}) };
+  } };
+}
+
+// Keep the same form and draft across queue updates and reconnects for this request.
+let questionCard;
+function renderQuestion() {
+  const panel = $('question-panel');
+  const request = isRunning() && state.questions.find(item => item.turnId === state.turn.id);
+  if (!request) {
+    if (questionCard) { questionCard = null; panel.replaceChildren(); }
+    return;
+  }
+  if (questionCard?.id === request.id) return questionCard.sync();
+  const session = state.selectedId, generation = state.generation;
+  const form = node('form', 'question-card');
+  const heading = node('div', 'question-heading', '等待你的回答');
+  heading.append(node('span', '', '回答会保存到会话并发送给模型，请勿填写密码或密钥。'));
+  const body = node('div', 'question-body');
+  const fields = request.questions.map(questionField);
+  body.append(...fields.map(item => item.field));
+  const actions = node('div', 'approval-actions');
+  const progress = node('span', 'question-progress');
+  const skip = node('button', '', '跳过提问'), submit = node('button', '', '提交回答');
+  skip.type = 'button';
+  submit.type = 'submit';
+  actions.append(progress, skip, submit);
+  form.append(heading, body, actions);
+  let busy = false;
+  function active() {
+    return !busy && generation === state.generation && questionCard?.id === request.id
+      && state.connected && state.connection === 'live' && !state.cancelling;
+  }
+  function sync() {
+    const disabled = !active();
+    for (const { field } of fields) field.disabled = disabled;
+    skip.disabled = disabled;
+    const count = fields.filter(({ read }) => {
+      const answer = read();
+      return answer.selected.length || answer.text;
+    }).length;
+    const label = `已回答 ${count}/${fields.length}`;
+    if (progress.textContent !== label) progress.textContent = label;
+    submit.disabled = disabled || count !== fields.length;
+  }
+  async function send(answers) {
+    if (!active()) return;
+    busy = true; sync();
+    try { await state.client.answerQuestion(session, request.id, answers); }
+    catch (error) {
+      if (generation !== state.generation || questionCard?.id !== request.id) return;
+      busy = false; sync();
+      showNotice(`回答未提交：${errorText(error)}`);
+    }
+  }
+  form.addEventListener('input', sync);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!submit.disabled) void send(fields.map(item => item.read()));
+  });
+  skip.addEventListener('click', () => { void send(null); });
+  questionCard = { id: request.id, sync };
+  sync();
+  const follow = atBottom(transcript);
+  panel.replaceChildren(form);
+  if (follow) transcript.scrollTop = transcript.scrollHeight;
+}
 function renderApprovals() {
   const list = $('approval-list');
   list.replaceChildren();
@@ -645,6 +745,7 @@ function consumeFrame(frame, generation) {
     state.events = frame.snapshot.events;
     state.turn = frame.snapshot.turn;
     state.approvals = frame.snapshot.approvals;
+    state.questions = frame.snapshot.questions ?? [];
     state.inputs = frame.snapshot.inputs ?? [];
     state.jobs = frame.snapshot.jobs ?? [];
     state.delta = ''; state.reasoningDelta = '';
@@ -656,6 +757,7 @@ function consumeFrame(frame, generation) {
   if (frame.type === 'state') {
     state.turn = frame.turn;
     state.approvals = frame.approvals;
+    state.questions = frame.questions ?? [];
     state.inputs = frame.inputs ?? [];
     if (frame.turn?.status !== 'running') {
       state.delta = ''; state.reasoningDelta = ''; state.cancelling = false;
@@ -700,7 +802,7 @@ async function streamSession(id, generation, controller) {
         state.stream = null;
         const recovery = ++state.generation;
         state.selectedId = null; state.events = []; state.turn = null;
-        state.approvals = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = ''; state.submitting = false; state.cancelling = false;
+        state.approvals = []; state.questions = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = ''; state.submitting = false; state.cancelling = false;
         state.pendingApprovals.clear();
         try { sessionStorage.removeItem(selectionKey); } catch { /* Optional preference. */ }
         showNotice('这个会话已不存在，或不属于当前工作区 / 模型。请选择其他会话，或新建会话。');
@@ -733,7 +835,7 @@ async function streamSession(id, generation, controller) {
 function disconnect(message) {
   state.stream?.abort(); ++state.generation;
   state.stream = null; state.connected = false;
-  state.turn = null; state.approvals = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = '';
+  state.turn = null; state.approvals = []; state.questions = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = '';
   state.submitting = false; state.cancelling = false;
   state.pendingApprovals.clear();
   showNotice(message); setConnection('offline'); render();
@@ -743,7 +845,7 @@ async function selectSession(id) {
   state.stream?.abort();
   const generation = ++state.generation;
   state.selectedId = id;
-  state.events = []; state.turn = null; state.approvals = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = '';
+  state.events = []; state.turn = null; state.approvals = []; state.questions = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = '';
   state.submitting = false; state.cancelling = false;
   state.pendingApprovals.clear();
   showNotice('');

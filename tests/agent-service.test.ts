@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { defaults } from '../src/config.js';
-import type { Provider } from '../src/core/types.js';
+import type { Message, Provider } from '../src/core/types.js';
 import { SessionStore } from '../src/session/store.js';
 import { ShellJobs } from '../src/tools/jobs.js';
 import { rememberCommandRule } from '../src/permissions/command-rules.js';
@@ -313,4 +313,78 @@ test('session mutations respect writer locks, ownership, journal identity and st
   await assert.rejects(service.deleteSession(id), /Invalid session storage/);
   assert.equal(await readFile(join(sentinel, 'keep'), 'utf8'), 'untouched');
   assert.equal((await service.session(id)).session.id, id);
+});
+
+test('questions survive reconnect and resume exactly once with ordered, validated answers', async t => {
+  const { service, id } = await setup(t, { config: { ...defaults, approval: 'read-only' } });
+  const other = await service.createSession();
+  const turn = await service.startTurn(id, '/ask');
+  await until(() => service.activity()[0]?.questions === 1);
+  const request = (await service.session(id)).questions![0]!;
+  assert.equal(request.turnId, turn.id);
+  assert.equal(service.activity()[0]?.approvals, 0);
+  request.questions[0]!.options![0]!.label = 'tampered';
+  const frames: ServerFrame[] = [];
+  const unsubscribe = service.subscribe(id, f => frames.push(f));
+  const first = frames[0]!;
+  assert.ok(first.type === 'snapshot');
+  assert.equal(first.snapshot.questions![0]!.questions[0]!.options![0]!.label, '中文');
+  await assert.rejects(service.approve(id, request.id, true), { code: 'stale_approval' });
+  await assert.rejects(service.answerQuestion(other.id, request.id, null), { code: 'stale_question' });
+  const multi = { selected: ['代码', '文档'], text: '说明' }, free = { selected: [], text: '自定义内容' };
+  for (const bad of [undefined, [], {}, [free], ...[
+    { selected: ['tampered'] }, { selected: ['中文', 'English'] }, { selected: ['中文'], text: 'extra' },
+    { selected: [] }, { selected: [], text: '  ' }, { selected: [], text: 'x'.repeat(1001) }, { selected: ['中文'], approved: true },
+  ].map(a => [a, multi, free]), [free, { selected: ['代码', '代码'] }, free], [free, multi, { selected: ['foo'] }]]) {
+    await assert.rejects(service.answerQuestion(id, request.id, bad), { status: 400, code: 'invalid_answer' });
+  }
+  const answers = [{ selected: ['中文'] }, multi, free];
+  await service.answerQuestion(id, request.id, answers);
+  await assert.rejects(service.answerQuestion(id, request.id, null), { status: 409, code: 'stale_question' });
+  await until(() => !service.activity().length);
+  unsubscribe();
+  const snapshot = await service.session(id);
+  assert.deepEqual(snapshot.turn, { id: turn.id, status: 'completed' });
+  assert.ok(frames.some(f => f.type === 'state' && !f.questions?.length));
+  assert.ok(snapshot.events.some(e => e.type === 'turn.completed' && String(e.answer).includes('中文；代码、文档、说明；自定义内容')));
+  assert.ok(snapshot.events.some(e => e.type === 'message' && (e.message as Message).role === 'tool'
+    && JSON.stringify(JSON.parse((e.message as Message).content).result.answers) === JSON.stringify(answers)));
+});
+
+for (const action of ['decline', 'cancel', 'close'] as const) {
+  test(`question wait is released on ${action}`, async t => {
+    const { service, id } = await setup(t);
+    const turn = await service.startTurn(id, '/ask');
+    await until(() => service.activity()[0]?.questions === 1);
+    const request = (await service.session(id)).questions![0]!;
+    if (action === 'close') return service.close();
+    if (action === 'decline') await service.answerQuestion(id, request.id, null);
+    else await service.cancelTurn(id, turn.id);
+    await until(() => !service.activity().length);
+    const snapshot = await service.session(id);
+    assert.equal(snapshot.turn?.status, action === 'decline' ? 'completed' : 'cancelled');
+    assert.ok(!snapshot.questions?.length);
+    if (action === 'decline') assert.match(JSON.stringify(snapshot.events), /已跳过提问/);
+    await assert.rejects(service.answerQuestion(id, request.id, null), { code: 'stale_question' });
+  });
+}
+
+test('malformed question tools return errors without waiting for a human', async t => {
+  const provider = singleTool('ask_user_question', { questions: [{ question: 'Which?', options: [{ label: 'a' }, { label: ' a ' }] }] });
+  const { service, id } = await setup(t, { provider });
+  await service.startTurn(id, 'test');
+  await until(() => !service.activity().length);
+  assert.match(JSON.stringify((await service.session(id)).events), /distinct nonempty/);
+});
+
+test('turn deadline withdraws pending questions and rejects late answers', async t => {
+  const { service, id } = await setup(t, { config: { ...defaults, turnTimeoutMs: 1000 } });
+  await service.startTurn(id, '/ask');
+  await until(() => service.activity()[0]?.questions === 1);
+  const request = (await service.session(id)).questions![0]!;
+  await until(() => !service.activity().length);
+  const snapshot = await service.session(id);
+  assert.match(snapshot.turn?.error ?? '', /整轮任务超时/);
+  assert.ok(!snapshot.questions?.length);
+  await assert.rejects(service.answerQuestion(id, request.id, null), { code: 'stale_question' });
 });

@@ -20,6 +20,7 @@ const local = [
 ] as const;
 const demoCommands = [
   ['/agents', '并行执行只读子任务'],
+  ['/ask', '体验单选、多选和文字回答'],
   ['/files', '列出项目文件'],
   ['/read', '读取文件，例如 /read README.md'],
   ['/search', '搜索文本，例如 /search TODO'],
