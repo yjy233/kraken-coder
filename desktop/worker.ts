@@ -2,21 +2,26 @@ import { BrowserChannel } from './browser-channel.js'
 import { browserTool } from './browser-tool.js'
 import { defaults } from '../src/config.js'
 import { createAgentService, type AgentService } from '../src/server/agent-service.js'
+import type { ExtensionGrant } from './extension-grants.js'
+import { desktopCatalog, previewExtension, publicSources } from './extensions.js'
 import { Goals } from './goals.js'
 import type { Project, ServerFrame } from './shared.js'
 
+let grants: ExtensionGrant[] = []
 let goals: Goals
 const channel = process.parentPort
 const browser = new BrowserChannel(message => channel.postMessage(message))
 let service: AgentService | undefined
 const subscriptions = new Map<string, () => void>()
 
-async function boot(project: Project, home: string, key: string | null) {
+async function boot(project: Project, home: string, key: string | null, initial: ExtensionGrant[]) {
   if (service) throw new Error('重复启动工作进程')
+  grants = initial
   const { provider, model, baseUrl, approval, allowShell } = project.settings
   service = await createAgentService({
     workspace: project.path, home, isolated: true, apiKey: key, allowShell,
     config: { ...defaults, provider, model, baseUrl, approval },
+    hostCatalog: workspace => desktopCatalog(workspace, grants),
     hostTools: id => [browserTool(id, browser.call), ...goals.tools(id)],
     onActivity: () => channel.postMessage({ type: 'activity', activity: service?.activity() ?? [] }),
   })
@@ -26,7 +31,7 @@ async function boot(project: Project, home: string, key: string | null) {
 }
 
 async function run(method: string, [session, a, b, c, d]: any[]) {
-  if (method === 'init') return boot(session, a, b)
+  if (method === 'init') return boot(session, a, b, c)
   if (!service) throw new Error('工作进程未就绪')
   switch (method) {
     case 'sessions': return service.sessions()
@@ -35,7 +40,12 @@ async function run(method: string, [session, a, b, c, d]: any[]) {
     case 'restoreSession': return service.restoreSession(session)
     case 'deleteSession': return service.deleteSession(session)
     case 'createSession': return service.createSession()
-    case 'extensions': return service.extensions()
+    case 'extensions': return { ...await service.extensions(), sources: publicSources(grants) }
+    case 'previewExtension': return previewExtension(session)
+    case 'setExtensions':
+      if (service.activity().length) throw new Error('请先完成项目任务、审批和待发消息')
+      grants = session
+      return
     case 'getGoal': return goals.get(session)
     case 'goalAction': return goals.action(session, a, b)
     case 'startTurn': return service.startTurn(session, a)

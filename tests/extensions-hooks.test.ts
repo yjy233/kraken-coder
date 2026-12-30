@@ -8,9 +8,46 @@ import { defaults } from '../src/config.js';
 import type { Event, Provider } from '../src/core/types.js';
 import { readSession } from '../src/session/store.js';
 import { createHookRunner } from '../src/extensions/hooks.js';
-import type { LocalPlugin } from '../src/extensions/catalog.js';
+import { loadExtensionCatalog, type LocalPlugin } from '../src/extensions/catalog.js';
 
 const command = (script: string, matcher?: string) => [{ matcher, hooks: [{ type: 'command', command: script }] }];
+
+test('SessionStart runs once per source when a host changes plugins between turns', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kraken-start-sources-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, 'workspace'), home = join(root, 'home');
+  await mkdir(workspace);
+  const plugin = async (folder: string, name: string, hooks: object) => {
+    const dir = join(root, folder);
+    await mkdir(join(dir, '.codex-plugin'), { recursive: true });
+    await writeFile(join(dir, '.codex-plugin/plugin.json'), JSON.stringify({ name, hooks: { hooks } }));
+    return dir;
+  };
+  const first = await plugin('one', 'first', {
+    SessionStart: [...command('echo initial-a'), ...command('echo initial-b')],
+    UserPromptSubmit: command('echo per-prompt'),
+  });
+  const second = await plugin('two', 'second', { SessionStart: command('echo added', 'resume') });
+  const replacement = await plugin('other', 'second', { SessionStart: command('echo replacement', 'resume') });
+  const prompts: string[] = [];
+  const provider: Provider = { name: 'test', async complete(messages) {
+    prompts.push(messages.at(-1)!.content);
+    return { content: 'done' };
+  } };
+  const turn = (plugins: string[]) => runTurn({
+    workspace, home, session: 'same', config: { ...defaults, approval: 'full-auto' }, allowShell: true, provider,
+    hostCatalog: owner => loadExtensionCatalog(owner, plugins),
+  }, 'check');
+  await turn([first]);
+  await turn([first, second]);
+  await turn([first, replacement]);
+  await turn([first, second]);
+  assert.deepEqual(prompts, ['initial-a\ninitial-b\nper-prompt', 'added\nper-prompt', 'replacement\nper-prompt', 'per-prompt']
+    .map(context => 'check\n\n[Hook context]\n' + context));
+  const receipts = readSession(home, 'same').filter(r => r.event.type === 'hook.session');
+  assert.deepEqual(receipts.map(r => r.event.source), ['startup', 'resume', 'resume']);
+  assert.equal(JSON.stringify(receipts).includes(root), false);
+});
 
 test('plugin hooks run through the turn, keep source, rewrite before approval and continue a stopped answer', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kraken-hooks-'));

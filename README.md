@@ -195,6 +195,8 @@ npm run dev -- plugins --plugin ./examples/plugins/team-qa
 npm run serve -- --plugin ./examples/plugins/team-qa --allow-shell
 ```
 
+桌面端点击输入框下方的「扩展」，或用 `/skills` 选择技能、`/plugins` 管理本地插件。点击「添加本地插件」，选择 [team-qa](examples/plugins/team-qa) 目录并确认信任。在线会话输入 `$team-qa:review 请核对测试证据`，离线 Demo 可用 `/skill team-qa:review` 查看技能正文。只有命令 Hook 和本地 MCP 需要另行开启 Shell 并遵守项目审批策略。详情见[桌面扩展](docs/13-desktop-architecture.md#技能与本地插件)。
+
 Web 输入框点击「扩展」即可选择 `team-qa:review`。常驻配置、Hook 事件和 MCP 文件示例见 [Skills 与本地插件](docs/04-tools-and-permissions.md#skills-与本地插件)。
 
 ## 开发与调试

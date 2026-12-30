@@ -1,8 +1,12 @@
+import type { ExtensionInventory } from '../shared.js';
+
 const local = [
   ['/goal', '启动目标模式，每次启动或继续最多 5 轮'],
   ['/new', '新建会话'],
   ['/model', '选择平台和模型'],
   ['/settings', '打开项目设置'],
+  ['/skills', '查看技能，插入对话或添加本地技能'],
+  ['/plugins', '管理本地插件、Hooks 和 MCP'],
   ['/browser', '打开侧边浏览器'],
   ['/review', '查看变更和审批'],
   ['/stop', '停止当前任务，保留目标进度'],
@@ -42,9 +46,42 @@ export function parseCommand(text: string) {
 }
 
 export function suggestions(text: string, demo: boolean) {
-  return /^\/[a-z]*$/.test(text) ? commands(demo).filter(([name]) => name.startsWith(text)) : [];
+  const choices = /^\/[a-z]*$/.test(text) ? commands(demo).filter(([name]) => name.startsWith(text)) : [];
+  // In Demo, /skill (read) is an exact match even though /skills also matches the prefix.
+  return choices.sort(([a], [b]) => Number(b === text) - Number(a === text));
 }
 
 export function completion(name: string) {
   return ['/goal', '/read', '/search', '/skill'].includes(name) ? name + ' ' : name;
+}
+
+/** Use the same left boundary as prepareSkillMessage. Never complete escaped or embedded dollars. */
+export function skillQuery(text: string, caret: number, demo: boolean) {
+  const before = text.slice(0, caret);
+  const mention = /(?<![\w$\\])\$([\w.:-]*)$/.exec(before);
+  const read = demo ? /^(?:\/goal\s+)?\/skill\s+([\w.:-]*)$/.exec(before) : null;
+  if (!mention && !read) return;
+  const query = (mention || read)![1];
+  const start = caret - query.length - (mention ? 1 : 0);
+  const suffix = /^[\w.:-]*/.exec(text.slice(caret))![0].replace(/\.+$/, '');
+  return { start, end: caret + suffix.length, query, read: !!read };
+}
+
+export function skillSuggestions(skills: ExtensionInventory['skills'], query: string) {
+  const search = query.toLowerCase();
+  const rank = (name: string) => name === query ? 0 : name.toLowerCase().startsWith(search) ? 1 : 2;
+  return skills.filter(skill => skill.name.toLowerCase().includes(search))
+    .sort((a, b) => rank(a.name) - rank(b.name)).slice(0, 32)
+    .map(skill => ['$' + skill.name, skill.description] as const);
+}
+
+export function insertSkill(text: string, name: string, start: number, end: number, demo: boolean) {
+  const pending = start === end && skillQuery(text, start, demo);
+  const left = text.slice(0, pending ? pending.start : start);
+  const right = text.slice(pending ? pending.end : end);
+  const gap = left && !/\s$/.test(left) ? ' ' : '';
+  // Demo has no natural language model. Offer its real read_skill command in an empty draft.
+  const prefix = pending && pending.read ? '' : demo && !right.trim() && /^(?:\/goal\s+)?$/.test(left) ? '/skill ' : '$';
+  const inserted = left + gap + prefix + name + (prefix === '$' && !/^\s/.test(right) ? ' ' : '');
+  return { text: inserted + right, caret: inserted.length };
 }

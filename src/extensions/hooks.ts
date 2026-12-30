@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
@@ -174,7 +175,27 @@ export class HookRunner {
     this.pending.add(job);
   }
 
-  async run(event: HookEvent, fields: Record<string, unknown>, signal: AbortSignal, aliases: string[] = []): Promise<HookOutcome> {
+  /** A live host can enable another plugin between turns of the same session. */
+  async startSession(source: 'startup' | 'resume', started: ReadonlySet<string>, signal: AbortSignal) {
+    const sources = new Set<string>();
+    const pending = this.handlers.filter(handler => {
+      if (handler.event !== 'SessionStart') return false;
+      // Keep package locations out of the public receipt. All handlers from a new source run together.
+      const id = createHash('sha256').update(JSON.stringify([handler.source, handler.root])).digest('hex');
+      if (started.has(id)) return false;
+      sources.add(id);
+      return true;
+    });
+    if (!pending.length) return;
+    const result = await this.runHandlers(pending, 'SessionStart', { source }, signal, []);
+    return { ...result, sources: [...sources] };
+  }
+
+  run(event: HookEvent, fields: Record<string, unknown>, signal: AbortSignal, aliases: string[] = []): Promise<HookOutcome> {
+    return this.runHandlers(this.handlers, event, fields, signal, aliases);
+  }
+
+  private async runHandlers(handlers: Handler[], event: HookEvent, fields: Record<string, unknown>, signal: AbortSignal, aliases: string[]): Promise<HookOutcome> {
     const matchValues = [String(fields.tool_name ?? fields.source ?? fields.trigger ?? ''), ...aliases];
     const joined: HookOutcome = {};
     const modelRequest = event === 'PreModelRequest' || event === 'PostModelRequest';
@@ -183,7 +204,7 @@ export class HookRunner {
     const { turn_id, permission_mode, ...common } = this.session;
     const payload = { ...common, ...(event === 'SessionStart' ? {} : {turn_id}),
       ...(modelRequest || compact ? {} : {permission_mode}), ...fields, hook_event_name: event };
-    for (const handler of this.handlers) {
+    for (const handler of handlers) {
       if (handler.event !== event || (!observer && !matchValues.some(handler.matches))) continue;
       signal.throwIfAborted();
       if (handler.background && this.pending.size >= 4) {

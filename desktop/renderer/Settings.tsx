@@ -148,7 +148,7 @@ export function SettingsDialog({ view, close, saved }: {
             <input type="checkbox" checked={settings.allowShell} onChange={event => update({ allowShell: event.target.checked })} />
             允许在本机运行 Shell 命令
           </label>
-          {settings.allowShell && <p className="warning">命令将以你的系统账号执行，可能访问项目外的文件。</p>}
+          {settings.allowShell && <p className="warning">Shell 命令、插件 Hook 和本地 MCP 将按项目权限以你的系统账号执行，可能访问项目外的文件。</p>}
         </div>
         {error && <p className="warning"><CircleAlert /> {error}</p>}
         <div className="dialog-actions">

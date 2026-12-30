@@ -6,6 +6,7 @@ import {
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { apiUrl } from '../src/providers/http.js'
 import { validateModelId } from '../src/providers/profiles.js'
+import { directoryIdentity, validateGrants, type ExtensionGrant } from './extension-grants.js'
 import type { Project, Settings } from './shared.js'
 
 const defaults: Settings = { provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false }
@@ -40,15 +41,9 @@ export function validateSettings(input: unknown): Settings {
   return { provider, model, baseUrl: endpoint, approval, allowShell }
 }
 
-type Entry = Omit<Project, 'name'> & { identity: string; hidden?: boolean }
+type Entry = Omit<Project, 'name'> & { identity: string; hidden?: boolean; extensions?: ExtensionGrant[] }
 function project({ workspaceId, path, settings, lastSession }: Entry): Project {
   return { workspaceId, path, name: basename(path), settings: { ...settings }, ...(lastSession ? { lastSession } : {}) }
-}
-
-function directoryIdentity(path: string): string {
-  const stat = lstatSync(path, { bigint: true })
-  if (!stat.isDirectory()) throw new Error('所选位置必须是文件夹')
-  return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
 }
 
 function contains(root: string, path: string): boolean {
@@ -79,6 +74,7 @@ function readRegistry(path: string): Entry[] {
       active.push(item.path)
     }
     return { workspaceId: item.workspaceId, path: item.path, identity: item.identity,
+      extensions: validateGrants(item.extensions ?? []),
       settings: validateSettings(item.settings), lastSession: item.lastSession, hidden: item.hidden }
   })
 }
@@ -97,6 +93,7 @@ export class HostStore {
     this.root = realpathSync.native(userData)
     this.file = join(this.root, 'projects.json')
     this.entries = readRegistry(this.file)
+    for (const row of this.entries) for (const grant of row.extensions ?? []) this.checkExtensionPath(grant.path)
   }
 
   private checkRoot(): void {
@@ -175,7 +172,22 @@ export class HostStore {
     if (!item) throw new Error('未登记此项目')
     // Only the native folder picker can reactivate the same directory. Require new grants.
     const settings: Settings = { ...item.settings, approval: 'ask', allowShell: false }
-    this.save(this.entries.map(row => row === item ? { ...item, settings, hidden: true } : row))
+    this.save(this.entries.map(row => row === item ? { ...item, settings, extensions: [], hidden: true } : row))
+  }
+
+  checkExtensionPath(path: string) {
+    if (overlap(this.root, path)) throw new Error('扩展目录不能与应用数据目录重叠')
+  }
+
+  extensions(workspaceId: string): ExtensionGrant[] {
+    return structuredClone(this.entry(workspaceId).extensions ?? [])
+  }
+
+  saveExtensions(workspaceId: string, grants: ExtensionGrant[]) {
+    const item = this.entry(workspaceId)
+    const extensions = validateGrants(grants)
+    for (const grant of extensions) this.checkExtensionPath(grant.path)
+    this.save(this.entries.map(row => row === item ? { ...item, extensions } : row))
   }
 
   saveSettings(workspaceId: string, settings: Settings): Project {

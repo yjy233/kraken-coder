@@ -1,5 +1,11 @@
 import type { ServerFrame, SessionSummary, TurnState, PendingInput, ExtensionInventory } from '../src/server/protocol.js'
 export type { ServerFrame, SessionSummary, TurnState, PendingInput, ExtensionInventory }
+export type ExtensionKind = 'skill' | 'plugin'
+export type ExtensionAction = 'enable' | 'disable' | 'remove'
+export type ExtensionSource = {
+  id: string; kind: ExtensionKind; name: string; path: string; enabled: boolean; error?: string
+}
+export type DesktopExtensions = ExtensionInventory & { sources: ExtensionSource[] }
 export type Settings = {
   provider: 'demo' | 'compatible' | 'responses'
   model: string
@@ -42,7 +48,9 @@ export interface DesktopBridge {
   restoreSession(target: Target): Promise<void>
   deleteSession(target: Target): Promise<void>
   createSession(workspaceId: string): Promise<SessionSummary>
-  extensions(workspaceId: string): Promise<ExtensionInventory>
+  extensions(workspaceId: string): Promise<DesktopExtensions>
+  addExtension(workspaceId: string, kind: ExtensionKind): Promise<DesktopExtensions | null>
+  changeExtension(workspaceId: string, id: string, action: ExtensionAction): Promise<DesktopExtensions>
   watchSession(target: Target, onFrame: (frame: ServerFrame) => void): {
     ready: Promise<void>
     dispose(): void

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
   Globe, Keyboard, Layers3, ListEnd, LoaderCircle, MessageCircle, Monitor, PanelLeft, PanelRight,
-  Plus, RotateCw, Search, Settings2, ShieldCheck, Slash, Sparkles, Square, SquarePen, Terminal, Workflow, X,
+  Plus, Puzzle, RotateCw, Search, Settings2, ShieldCheck, Slash, Sparkles, Square, SquarePen, Terminal, Workflow, X,
 } from 'lucide-react';
 import type { Activity, Project, SessionSummary } from '../shared.js';
 import { useWorkspace, type Workspace } from './useWorkspace.js';
@@ -16,6 +16,7 @@ import { commands } from './commands.js';
 import { GoalBar } from './GoalBar.js';
 import { ArchivesDialog, DeleteDialog, SessionMenu } from './SessionActions.js';
 import './main.css';
+import { ExtensionsDialog } from './Extensions.js';
 
 function ActivityDot({ activity }: { activity?: Activity }) {
   if (!activity) return null;
@@ -33,7 +34,7 @@ function when(timestamp: string) {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-type Modal = 'settings' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | null;
+type Modal = 'settings' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | null;
 
 function Sidebar({ workspace: w, hide, show, remove }: {
   remove: (session: SessionSummary) => void;
@@ -120,14 +121,18 @@ function Welcome({ workspace: w }: { workspace: Workspace }) {
   </div>;
 }
 
-function Composer({ workspace: w, empty, actions }: { workspace: Workspace; empty: boolean; actions: CommandActions }) {
+function Composer({ workspace: w, empty, actions, modal, close }: {
+  workspace: Workspace; empty: boolean; actions: CommandActions; modal: Modal; close(): void;
+}) {
   const current = w.current!;
   const { project } = w.view!, config = project.settings;
   const demo = config.provider === 'demo', running = current.turn?.status === 'running';
   const disabled = w.offline || w.opening, sending = w.busy.includes('send'), stopping = w.busy.includes('stop');
   const { settings, review } = actions;
-  const { field, canSend, fill, other, submit, stop, local } = useCommandInput(w, actions);
+  const { field, chooseSkill, canSend, fill, other, submit, stop, local } = useCommandInput(w, actions);
   return <div className="column composer-area">
+    {(modal === 'skills' || modal === 'plugins') && <ExtensionsDialog project={project} tab={modal}
+      close={close} choose={name => { close(); chooseSkill(name); }} />}
     {empty && <div className="intro">
       <img src="./avatar.jpg" alt="" />
       <h1>今天想做点什么？</h1>
@@ -158,6 +163,8 @@ function Composer({ workspace: w, empty, actions }: { workspace: Workspace; empt
           {demo ? <Terminal /> : <Sparkles />}<span className="ellipsis">{demo ? '离线 Demo' : config.model}</span><ChevronDown />
         </button>
         <button onClick={settings} title="工具权限" className="policy"><ShieldCheck /><span>{permissions[config.approval]}</span><ChevronDown /></button>
+        <button className="extensions-trigger" title="技能与插件  $" aria-label="技能与插件" aria-haspopup="dialog"
+          disabled={disabled} onClick={() => actions.extensions('skills')}><Puzzle /><span>扩展</span></button>
         <span className="spacer" />
         {running && <>
           {!local && <button className="small follow-up" aria-label="排到下一轮" disabled={!canSend} title="排到下一轮  ⌘↵" onClick={() => submit(true)}><ListEnd /><span>排到下一轮</span></button>}
@@ -256,9 +263,9 @@ function App() {
       {w.notice && <div className="notice"><CircleAlert /><span>{w.notice}</span><button className="icon" aria-label="关闭提示" onClick={() => w.setNotice('')}><X /></button></div>}
       {!project && !w.opening ? <Welcome workspace={w} /> : w.current && project ? <div className={'workspace' + (empty ? ' empty' : '')}>
         {!empty && <Transcript key={w.key} workspace={w} timeline={timeline} />}
-        <Composer key={w.key} workspace={w} empty={empty} actions={{
+        <Composer key={w.key} workspace={w} empty={empty} modal={modal} close={close} actions={{
           settings, review: () => setPane('review'), browser: () => setPane('browser'), archives: () => show('archives'),
-          remove: askDelete, help: () => show('help'),
+          remove: askDelete, extensions: show, help: () => show('help'),
         }} />
       </div> : <div className="loading">{w.opening || w.target && !w.offline ? <LoaderCircle className="spin" /> :
         <button className="secondary" onClick={() => project && void w.recent(project.workspaceId)}>重新打开项目</button>}</div>}
@@ -268,7 +275,7 @@ function App() {
     {modal === 'delete' && deleting && <DeleteDialog session={deleting} workspace={w} close={close} />}
     {modal === 'archives' && w.view && <ArchivesDialog workspace={w} close={close} remove={askDelete} />}
     {modal === 'help' && project && <Dialog title="斜杠命令" close={close}>
-      <p>在输入框中键入 /，使用 ↑ ↓ 选择，Tab 补全，Enter 确认。</p>
+      <p>在输入框中键入 /，使用 ↑ ↓ 选择，Tab 补全，Enter 确认。输入 $ 可搜索技能。</p>
       <div className="shortcuts command-help">{commands(project.settings.provider === 'demo').map(([name, description]) =>
         <div className="row" key={name}><code>{name}</code>{description}</div>)}</div>
     </Dialog>}

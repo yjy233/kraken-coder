@@ -11,6 +11,7 @@ import type { SessionSnapshot } from '../../src/server/protocol.js';
 import { AgentCard } from './AgentCard.js';
 
 const toolLabels: Record<string, string> = {
+  hook: '运行插件 Hook', mcp_list_tools: '列出 MCP 工具', mcp_call_tool: '调用 MCP 工具',
   goal_report: '更新目标进度', browser: '操作浏览器',
   apply_patch: '应用补丁', read_file: '读取文件', search: '搜索代码', list_files: '查看文件列表',
   update_plan: '更新计划', read_skill: '读取技能', project_instructions: '读取项目指令',
@@ -28,6 +29,7 @@ const jobStatus = {
 function toolDescription(item: ToolItem) {
   try {
     const args = JSON.parse(item.args);
+    if (item.name === 'mcp_list_tools' || item.name === 'mcp_call_tool') return [args.server, args.tool].filter(Boolean).join(' · ');
     if (item.name === 'goal_report') return String(args.reason ?? '');
     if (item.name === 'browser') {
       const label = ({ navigate: '打开网页', snapshot: '读取页面', fill: '填写文本', click: '点击控件', scroll: '滚动页面' } as Record<string, string>)[args.action];

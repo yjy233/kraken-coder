@@ -113,7 +113,9 @@ npm run serve -- --plugin ./examples/plugins/team-qa --allow-shell
 
 打开服务打印的地址，在输入框点「扩展」，选择 `team-qa:review`，再写任务。也可以直接输入 `$team-qa:review 请检查这次修改的测试证据`。CLI 输入同一段文本走相同的解析路径。在命令行参数里放带 `$` 的消息时，记得用单引号。若要查看已运行服务的清单，用 `npm run dev -- plugins --server http://127.0.0.1:4317`。
 
-**持久配置。** `--plugin` 可重复，指定时替代本次启动的插件目录清单。长期使用可将以下字段加入 `<home>/config.json`。默认 home 是当前工作区的 `.kraken-coder`，也可用 `--home` 指定。配置中的路径使用实际绝对路径。调整启用目录后重新启动服务；目录内的技能文件会在新回合重新读取。
+桌面端通过「扩展」或 `/skills`、`/plugins` 添加和管理本地来源，按项目保存在应用数据目录中，不导入仓库的 `config.json`。使用方法见[桌面技能与本地插件](13-desktop-architecture.md#技能与本地插件)。
+
+**CLI 和 Web 持久配置。** `--plugin` 可重复，指定时替代本次启动的插件目录清单。长期使用可将以下字段加入 `<home>/config.json`。默认 home 是当前工作区的 `.kraken-coder`，也可用 `--home` 指定。配置中的路径使用实际绝对路径。调整启用目录后重新启动服务；目录内的技能文件会在新回合重新读取。
 
 ```json
 {

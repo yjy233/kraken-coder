@@ -8,6 +8,9 @@ export interface Conversation extends SessionSnapshot {
   reasoning: string;
 }
 
+const hookStatus: Record<string, string> = {
+  ok: '已完成', skipped: '已跳过', blocked: '已阻止', denied: '未获许可', cancelled: '已取消', error: '执行失败',
+};
 const noDeltas = { answer: '', reasoning: '' };
 
 /** An IPC subscription begins with a full snapshot. Never combine generations. */
@@ -134,6 +137,14 @@ export function projectTimeline(events: Event[], activeTurnId?: string): Timelin
         }
         break;
       }
+      case 'extension.warning':
+      case 'extension.diagnostic':
+        items.push({ kind: 'notice', text: ['扩展提示', event.plugin, event.server, event.message].filter(Boolean).join(' · ') });
+        break;
+      case 'hook.end':
+        items.push({ kind: event.status === 'error' ? 'error' : 'notice',
+          text: ['Hook', event.source, event.event, hookStatus[String(event.status)] || event.status, event.message].filter(Boolean).join(' · ') });
+        break;
       case 'tool.start':
       case 'tool.end':
         tool(String(event.callId), String(event.name)).status =

@@ -51,6 +51,8 @@ async function send(message) {
   })()`)
   await click('button.send:not([disabled])')
 }
+// A final assistant message can arrive before the worker releases the project's turn lock.
+const idle = () => until(() => run('window.kraken.bootstrap().then(({activity}) => !Object.values(activity).flat().length)'), 'idle worker')
 async function smoke() {
   await until(() => win() && present('.welcome'), 'welcome')
   assert.equal(await run('typeof require'), 'undefined')
@@ -112,7 +114,9 @@ async function smoke() {
   console.log('PASS: isolated desktop, IPC, session restore, shell, rejection, patch, two agents and seven durable receipts')
   await require('./commands.cjs')({ run, present, click, until, send, capture })
   await require('./live-agents.cjs')({ run, present, click, until, text, send, capture, project })
+  await idle()
   await require('./live-browser.cjs')({ run, present, click, until, text, send, capture })
+  await require('./extensions.cjs')({ root, win, run, present, click, until, text, send, capture, idle })
 }
 app.on('web-contents-created', (_, contents) => {
   contents.on('console-message', info => { if (info.level === 'error') console.error(info.message) })

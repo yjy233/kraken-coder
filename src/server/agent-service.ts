@@ -10,7 +10,7 @@ import { errorText } from '../core/validation.js';
 import type { Event, Message, Provider } from '../core/types.js';
 import { Workspace } from '../tools/workspace.js';
 import { ShellJobs, type JobResult } from '../tools/jobs.js';
-import { extensionInventory } from '../extensions/inventory.js';
+import { describeExtensions, extensionInventory } from '../extensions/inventory.js';
 import type { ApprovalDecision, Approve } from '../tools/registry.js';
 import { changeSession, listSessions, readSession, SessionStore, sessionId, sessionProvidersMatch, type RecordLine } from '../session/store.js';
 import type { ExtensionInventory, ModelSelection, PendingApproval, PendingInput, ServerFrame, ServerInfo, ServerSettings, SessionSnapshot, SessionSummary, TurnState } from './protocol.js';
@@ -26,6 +26,7 @@ export interface AgentServiceOptions {
   /** Host owns settings and opts out of persisted CLI approvals. */
   isolated?: boolean;
   hostTools?: AgentOptions['hostTools'];
+  hostCatalog?: AgentOptions['hostCatalog'];
   onActivity?: () => void;
   /** Pending inputs handed over by a stopped server. Never starts a turn on boot. */
   pausedQueues?: Pick<SessionSnapshot, 'session' | 'inputs'>[];
@@ -274,7 +275,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
       try {
         await runTurn({
           config: { ...config }, workspace, home, session: id, turnId: state.turn.id,
-          apiKey: credential, disableCommandRules: options.isolated, hostTools: options.hostTools,
+          apiKey: credential, disableCommandRules: options.isolated, hostTools: options.hostTools, hostCatalog: options.hostCatalog,
           allowShell: options.allowShell, provider: providerOverride, emit, approve: requestApproval(id, state), takeSteering,
           onRuntime: runtime => { state.runtime = runtime; },
           jobTools: jobs.perSession(id, state.turn.id), takeJobResults: () => jobs.pending(id),
@@ -368,7 +369,12 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
   };
   return {
     async info() { ensureOpen(); return info(); },
-    async extensions() { ensureOpen(); return extensionInventory(workspace, config); },
+    async extensions() {
+      ensureOpen();
+      return options.hostCatalog
+        ? describeExtensions(await options.hostCatalog(await Workspace.open(workspace)), config.hookFiles)
+        : extensionInventory(workspace, config);
+    },
     async settings() { ensureOpen(); return runtimeSettings(); },
     async updateSettings(input) {
       requireSettingsAccess();

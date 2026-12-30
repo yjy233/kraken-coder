@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { listChatModels } from '../src/providers/models.js'
 import { HostStore, validateEndpoint, validateSettings } from './host-store.js'
 import { checkedKey, Vault } from './vault.js'
+import { manageExtensions } from './manage-extensions.js'
 import { ProjectWorker } from './project-worker.js'
 import type { Activity, ActivityMap, BrowserControl, GoalState, Project, ProjectView, HostEvent, ServerFrame, Target } from './shared.js'
 
@@ -115,7 +116,7 @@ async function view(project: Project): Promise<ProjectView> {
   if (!worker) {
     if (closing) throw new Error('正在退出')
     store.get(id)
-    worker = new ProjectWorker(project, home, entry.key, delegate)
+    worker = new ProjectWorker(project, home, entry.key, delegate, store.extensions(id))
     workers.set(id, worker)
   }
   await worker.ready
@@ -138,7 +139,7 @@ function detach() {
   ++windowGeneration
   for (const worker of workers.values()) for (const token of worker.tokens) release(token)
 }
-const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'archives', 'createSession', 'extensions', 'listModels'])
+const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels'])
 const sessionMutations = new Set(['archiveSession', 'restoreSession', 'deleteSession'])
 const sessionCommands = new Set([...sessionMutations, 'watch', 'getGoal', 'goalAction', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'queueInput', 'removeInput', 'resumeFollowUps'])
 async function request(method: string, args: unknown[]) {
@@ -189,6 +190,33 @@ async function request(method: string, args: unknown[]) {
     }
     if (!worker) throw new Error('请打开项目设置，重新配置模型或选择离线 Demo')
     await worker.ready
+    if (method === 'addExtension' || method === 'changeExtension') {
+      return manageExtensions(store, worker, {
+        checkWindow() {
+          if (!win || win.isDestroyed() || generation !== windowGeneration || closing) throw new Error('窗口已关闭')
+        },
+        async choose(kind) {
+          const skill = kind === 'skill'
+          const result = await dialog.showOpenDialog(win!, {
+            title: skill ? '添加技能目录' : '添加本地插件',
+            message: skill ? '选择包含 SKILL.md 的目录、技能集合或单个 SKILL.md。' : '选择含有 plugin.json 或 .codex-plugin/plugin.json 的插件根目录。',
+            properties: skill ? ['openFile', 'openDirectory', 'showHiddenFiles'] : ['openDirectory', 'showHiddenFiles'],
+            buttonLabel: skill ? '添加并启用' : '检查插件',
+          })
+          return result.canceled ? undefined : result.filePaths[0]
+        },
+        async confirm(path, preview) {
+          const { name, hooks, servers, skills } = preview
+          const result = await dialog.showMessageBox(win!, {
+            type: 'warning', message: '在「' + worker.project.name + '」信任并启用插件 ' + name + '？',
+            detail: [path, '技能 ' + skills + ' 个 · Hook ' + hooks.length + ' 类 · MCP ' + servers.length + ' 个',
+              '插件内容会随本地目录更新。开启 Shell 后，插件可按项目审批策略以你的身份执行命令，访问本机文件和网络。完全权限模式会自动执行。仅启用你信任的插件。'].join('\n\n'),
+            buttons: ['取消', '信任并启用'], cancelId: 0, defaultId: 0,
+          })
+          return result.response === 1
+        },
+      }, method, a, b)
+    }
     if (projectCommands.has(method)) return worker.send(method)
     const sessionId = checkedId((target as Target).sessionId)
     if (sessionMutations.has(method)) {

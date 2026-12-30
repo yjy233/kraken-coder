@@ -74,10 +74,11 @@ async function scanIfPresent(owner: Workspace, root: string, catalog: ExtensionC
   await discoverSkills(owner, root, catalog, names, plugin);
 }
 
-export async function loadExtensionCatalog(workspace: Workspace, pluginRoots: readonly string[] = [], skillRoots: readonly string[] = []): Promise<ExtensionCatalog> {
+export async function loadExtensionCatalog(workspace: Workspace | undefined, pluginRoots: readonly string[] = [], skillRoots: readonly string[] = []): Promise<ExtensionCatalog> {
   const catalog: ExtensionCatalog = { skills: [], plugins: [], diagnostics: [] };
   const names = new Set<string>();
-  await scanIfPresent(workspace, '.agents/skills', catalog, names, false);
+  // A package preview inspects only the chosen directory, without scanning the project.
+  if (workspace) await scanIfPresent(workspace, '.agents/skills', catalog, names, false);
   for (const path of new Set(skillRoots)) {
     try { await discoverSkills(await openExtensionRoot(path), '.', catalog, names); }
     catch (error) { catalog.diagnostics.push(`${path}: ${errorMessage(error)}`); }

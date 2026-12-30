@@ -1,13 +1,17 @@
 import type { Config } from '../config.js';
 import { Workspace } from '../tools/workspace.js';
-import { loadExtensionCatalog } from './catalog.js';
+import { loadExtensionCatalog, type ExtensionCatalog } from './catalog.js';
 import { inspectHooks } from './hooks.js';
 import { inspectPluginMcp } from './mcp.js';
 
 /** Public metadata only. Manifests may contain private environment values and hook commands. */
 export async function extensionInventory(workspace: string, config: Config) {
   const catalog = await loadExtensionCatalog(await Workspace.open(workspace), config.plugins, config.skillRoots);
-  const { hooks, diagnostics: hookWarnings } = await inspectHooks(catalog.plugins, config.hookFiles ?? []);
+  return describeExtensions(catalog, config.hookFiles);
+}
+
+export async function describeExtensions(catalog: ExtensionCatalog, hookFiles: string[] = []) {
+  const { hooks, diagnostics: hookWarnings } = await inspectHooks(catalog.plugins, hookFiles);
   const { servers, diagnostics: mcpWarnings } = inspectPluginMcp(catalog.plugins);
   return {
     skills: catalog.skills.map(({ name, description, path, plugin }) => ({ name, description, path, plugin })),

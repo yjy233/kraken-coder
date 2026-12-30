@@ -1,0 +1,41 @@
+.compose-actions .extensions-trigger { flex: none; }
+@container main (max-width: 560px) {
+  .extensions-trigger span { display: none; }
+}
+.command-menu [data-skill] code { flex: none; max-width: 60%; }
+dialog:has(.extensions) { width: min(580px, 100% - 40px); }
+.extension-tabs { gap: 3px; padding-bottom: 9px; border-bottom: 1px solid var(--line); }
+.extension-tabs button { font-size: 13px; color: var(--muted); }
+.extension-tabs [aria-pressed=true] { color: var(--ink); background: #eceff5; font-weight: 560; }
+.extensions .refresh-extensions, .extension-controls button { margin-left: auto; flex: none; }
+.extensions svg.lucide { width: 15px; height: 15px; }
+.extension-controls { margin: 14px 0; gap: 10px; color: var(--muted); font-size: 13px; }
+.extension-controls .input-row { flex: 1; min-width: 0; }
+.extension-controls .input-row svg { position: absolute; left: 10px; pointer-events: none; }
+.extension-controls input[type=search] { padding-left: 32px; }
+.extension-controls button.secondary { min-height: 36px; color: var(--ink); }
+.extension-list { margin: 0 -7px; max-height: min(45vh, 430px); overflow-y: auto; padding: 2px; }
+.skill-choice { width: 100%; text-align: left; padding: 10px; gap: 10px; white-space: normal; }
+.skill-choice > span { min-width: 0; flex: 1; }
+.skill-choice strong { font: 550 13px/1.5 var(--mono); }
+.skill-description { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
+.extensions small, .skill-choice svg { color: var(--muted); font-size: 12px; }
+.skill-choice:hover svg { color: var(--blue); }
+.extension-source { padding: 12px 6px; }
+.extension-source + .extension-source { border-top: 1px solid var(--line); }
+.extension-source .row > svg { color: var(--muted); }
+.extension-source p { margin-top: 6px; }
+.extension-source .source-path { font-size: 12px; margin-top: 1px; }
+.extension-source .source-status { margin-left: auto; flex: none; }
+.extension-source .source-status.active { color: var(--green); }
+.extension-source .small { flex: none; }
+.plugin-skills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 9px; }
+.plugin-skills button { max-width: 100%; color: var(--blue); background: #f1f5fd; padding: 3px 7px; }
+.extension-source .remove-confirm { margin-top: 10px; font-size: 13px; color: var(--text); }
+.extension-source .remove-confirm span { margin-right: auto; }
+.extension-empty { padding: 32px 22px; text-align: center; }
+.extension-empty svg.lucide { width: 26px; height: 26px; color: #929bac; }
+.extension-empty strong { display: block; margin: 8px 0 5px; }
+.extensions .warning { color: var(--amber); font-size: 13px; margin-bottom: 8px; }
+.extension-alerts { max-height: 120px; overflow: auto; }
+.extension-hint { border-top: 1px solid var(--line); padding-top: 13px; margin-top: 13px; font-size: 12px; }

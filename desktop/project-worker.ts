@@ -1,3 +1,4 @@
+import type { ExtensionGrant } from './extension-grants.js'
 import type { BrowserRequest } from './browser-tool.js'
 import { utilityProcess } from 'electron'
 import { join } from 'node:path'
@@ -33,7 +34,7 @@ export class ProjectWorker {
   readonly tokens = new Set<string>()
   readonly ready: Promise<void>
 
-  constructor(readonly project: Project, home: string, key: string, delegate: Delegate) {
+  constructor(readonly project: Project, home: string, key: string, delegate: Delegate, grants: ExtensionGrant[]) {
     this.child = utilityProcess.fork(join(__dirname, 'worker.cjs'), [], {
       serviceName: 'Kraken Agent', env: workerEnv(), cwd: home,
     })
@@ -81,7 +82,7 @@ export class ProjectWorker {
         else req.resolve(data.value)
       }
     })
-    this.ready = this.send('init', project, home, key || null).then(reply => {
+    this.ready = this.send('init', project, home, key || null, grants).then(reply => {
       if (reply.version !== 1 || reply.workspaceId !== project.workspaceId || reply.workspace !== project.path) {
         throw new Error('工作进程版本或目录不一致')
       }

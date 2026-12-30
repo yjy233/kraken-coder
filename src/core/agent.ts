@@ -10,7 +10,7 @@ import { Workspace } from '../tools/workspace.js';
 import { ToolRegistry, type Approve, type Tool } from '../tools/registry.js';
 import { registerBuiltins } from '../tools/builtins.js';
 import { Instructions, systemPrompt } from '../context/instructions.js';
-import { loadExtensionCatalog } from '../extensions/catalog.js';
+import { loadExtensionCatalog, type ExtensionCatalog } from '../extensions/catalog.js';
 import { createHookRunner, type HookRunner } from '../extensions/hooks.js';
 import { prepareSkillMessage, withSkillContext } from '../extensions/mentions.js';
 import { registerPluginMcp } from '../extensions/mcp.js';
@@ -32,6 +32,8 @@ export interface AgentOptions {
   disableCommandRules?: boolean;
   /** Host capabilities are scoped to the root session and never inherited by children. */
   hostTools?: (sessionId: string) => Tool[];
+  /** A local host can revalidate its private grants on every root turn, including queued work. */
+  hostCatalog?: (workspace: Workspace) => Promise<ExtensionCatalog>;
   takeSteering?: LoopRuntime['takeSteering'];
   /** Root host can route live UI actions without granting access to other sessions. */
   onRuntime?(runtime: AgentRuntime | undefined): void;
@@ -127,7 +129,7 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
       const received = msg?.agentMail?.id ?? msg?.agentInputId;
       if (msg?.role === 'user' && received) tree.received(agentId, received);
     }
-    const catalog = await loadExtensionCatalog(workspace, config.plugins, config.skillRoots);
+    const catalog = await (options.hostCatalog?.(workspace) ?? loadExtensionCatalog(workspace, config.plugins, config.skillRoots));
     for (const message of catalog.diagnostics) emit({ type: 'extension.warning', message });
     const instructions = new Instructions(workspace), skills = catalog.skills;
     const system: Message = { role: 'system', content: await systemPrompt(workspace, instructions, skills) };
@@ -199,12 +201,22 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     const turnHooks = hooks;
     registry.hooks = turnHooks;
     let startContext: string | undefined;
-    if (turnHooks.handles('SessionStart') && !store.records.some(r => r.event.type === 'hook.session' && r.event.processInstance === processInstance)) {
-      const source = store.records.filter(r => r.event.type === 'turn.started').length === 1 ? 'startup' : 'resume';
-      const start = await turnHooks.run('SessionStart', { source }, active);
-      if (start.block) throw new Error(`SessionStart blocked: ${start.block}`);
-      startContext = start.context;
-      emit({ type: 'hook.session', processInstance, source });
+    if (turnHooks.handles('SessionStart')) {
+      const started = new Set<string>();
+      let turns = 0;
+      for (const { event } of store.records) {
+        if (event.type === 'turn.started') turns++;
+        if (event.type === 'hook.session' && event.processInstance === processInstance && Array.isArray(event.sources)) {
+          for (const id of event.sources) if (typeof id === 'string') started.add(id);
+        }
+      }
+      const source = turns === 1 ? 'startup' : 'resume';
+      const start = await turnHooks.startSession(source, started, active);
+      if (start?.block) throw new Error(`SessionStart blocked: ${start.block}`);
+      if (start) {
+        startContext = start.context;
+        emit({ type: 'hook.session', processInstance, source, sources: start.sources });
+      }
     }
     const prepareUser = async (text: string, initialContext?: string): Promise<Message> => {
       const submit = await turnHooks.run('UserPromptSubmit', { prompt: text }, active);

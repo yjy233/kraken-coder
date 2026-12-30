@@ -190,3 +190,19 @@ test('offline /agents gives the same task tree in a live subscription and a reop
   assert.deepEqual(onlyCard(projectTimeline(restored.events)), run);
   assert.equal(receive(restored, 'other', { type: 'snapshot', snapshot }), restored);
 });
+
+test('extension warnings, MCP diagnostics and hook outcomes remain visible after replay', () => {
+  const timeline = projectTimeline([
+    start,
+    { type: 'extension.warning', message: 'Malformed skill' },
+    { type: 'extension.diagnostic', plugin: 'local', server: 'test', message: 'Invalid configuration' },
+    { type: 'hook.end', source: 'local', event: 'SessionStart', status: 'ok' },
+    { type: 'hook.end', source: 'local', event: 'UserPromptSubmit', status: 'error', message: 'Bad input' },
+  ]);
+  assert.deepEqual(timeline.items, [
+    { kind: 'notice', text: '扩展提示 · Malformed skill' },
+    { kind: 'notice', text: '扩展提示 · local · test · Invalid configuration' },
+    { kind: 'notice', text: 'Hook · local · SessionStart · 已完成' },
+    { kind: 'error', text: 'Hook · local · UserPromptSubmit · 执行失败 · Bad input' },
+  ]);
+});
