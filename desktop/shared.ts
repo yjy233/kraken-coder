@@ -29,13 +29,29 @@ export type BrowserState = {
 }
 export type BrowserControl =
   | { action: 'layout'; bounds: { x: number; y: number; width: number; height: number } | null }
-  | { action: 'navigate'; url: string }
+  | { action: 'navigate' | 'open-link'; url: string }
   | { action: 'back' | 'forward' | 'reload' | 'stop' | 'clear' }
 export type GoalState = {
   objective: string; status: 'active' | 'paused' | 'completed' | 'blocked' | 'cancelled'; turns: number; reason?: string
 }
 export type GoalAction = 'start' | 'pause' | 'resume' | 'cancel'
+/** Epoch milliseconds for instants, local HH:mm for recurring calendar times. */
+export type ScheduleCadence =
+  | { kind: 'once'; at: number }
+  | { kind: 'interval'; minutes: number }
+  | { kind: 'daily'; time: string }
+  | { kind: 'weekly'; time: string; days: number[] }
+export type ScheduleInput = { name: string; prompt: string; cadence: ScheduleCadence }
+export type ScheduleRun = {
+  startedAt: number
+  status: 'running' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
+  sessionId?: string
+  error?: string
+}
+export type ScheduledTask = ScheduleInput & { id: string; enabled: boolean; nextRun: number | null; runs: ScheduleRun[] }
+export type ScheduleAction = 'pause' | 'resume' | 'run' | 'delete'
 export type HostEvent =
+  | { type: 'schedules'; workspaceId: string }
   | { type: 'goal'; target: Target; goal: GoalState }
   | { type: 'chrome-state'; target: Target; state: ChromeState }
   | { type: 'browser-open'; target: Target }
@@ -58,6 +74,9 @@ export interface DesktopBridge {
   restoreSession(target: Target): Promise<void>
   deleteSession(target: Target): Promise<void>
   createSession(workspaceId: string): Promise<SessionSummary>
+  listSchedules(workspaceId: string): Promise<ScheduledTask[]>
+  saveSchedule(workspaceId: string, input: ScheduleInput, id?: string): Promise<ScheduledTask[]>
+  scheduleAction(workspaceId: string, id: string, action: ScheduleAction): Promise<ScheduledTask[]>
   extensions(workspaceId: string): Promise<DesktopExtensions>
   addExtension(workspaceId: string, kind: ExtensionKind): Promise<DesktopExtensions | null>
   changeExtension(workspaceId: string, id: string, action: ExtensionAction): Promise<DesktopExtensions>

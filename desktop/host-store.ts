@@ -8,7 +8,8 @@ import { defaults as runtime, validateConfig } from '../src/config.js'
 import { apiUrl } from '../src/providers/http.js'
 import { validateModelId } from '../src/providers/profiles.js'
 import { directoryIdentity, validateGrants, type ExtensionGrant } from './extension-grants.js'
-import type { Project, Settings } from './shared.js'
+import { isTimestamp, validateScheduleInput } from './schedule-calendar.js'
+import type { Project, ScheduledTask, ScheduleRun, Settings } from './shared.js'
 
 const defaults: Settings = {
   provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false,
@@ -47,7 +48,32 @@ export function validateSettings(input: unknown): Settings {
   return { provider, model, baseUrl: endpoint, approval, allowShell, reasoningEffort, contextWindowTokens, contextChars, contextCompactRatio }
 }
 
-type Entry = Omit<Project, 'name'> & { identity: string; hidden?: boolean; extensions?: ExtensionGrant[] }
+function validateSchedules(input: unknown): ScheduledTask[] {
+  const invalid = new Error('定时任务记录损坏，请检查项目列表')
+  if (!Array.isArray(input)) throw invalid
+  if (input.length > 100) throw new Error('每个项目最多保存 100 个定时任务')
+  const ids = new Set<string>()
+  return Array.from(input, (task: ScheduledTask) => {
+    if (!task || typeof task !== 'object' || Array.isArray(task)) throw invalid
+    const { id, enabled, nextRun, runs, ...input } = task
+    if (typeof id !== 'string' || !uuid.test(id) || ids.has(id) || typeof enabled !== 'boolean' ||
+        (enabled ? !isTimestamp(nextRun) : nextRun !== null) || !Array.isArray(runs) || runs.length > 10) throw invalid
+    const fields = validateScheduleInput(input)
+    if (enabled && fields.cadence.kind === 'once' && fields.cadence.at !== nextRun) throw invalid
+    ids.add(id)
+    const history = Array.from(runs, (run, index): ScheduleRun => {
+      if (!run || typeof run !== 'object' || Array.isArray(run) || !isTimestamp(run.startedAt) ||
+          !['running', 'completed', 'cancelled', 'failed', 'interrupted'].includes(run.status) ||
+          (run.status === 'running' && index > 0) || (run.sessionId !== undefined && !validSession(run.sessionId)) ||
+          (run.error !== undefined && (typeof run.error !== 'string' || run.error.length > 500)) ||
+          Object.keys(run).some(key => !['startedAt', 'status', 'sessionId', 'error'].includes(key))) throw invalid
+      return { ...run }
+    })
+    return { ...fields, id, enabled, nextRun, runs: history }
+  })
+}
+
+type Entry = Omit<Project, 'name'> & { identity: string; hidden?: boolean; extensions?: ExtensionGrant[]; schedules?: ScheduledTask[] }
 function project({ workspaceId, path, settings, lastSession }: Entry): Project {
   return { workspaceId, path, name: basename(path), settings: { ...settings }, ...(lastSession ? { lastSession } : {}) }
 }
@@ -81,6 +107,7 @@ function readRegistry(path: string): Entry[] {
     }
     return { workspaceId: item.workspaceId, path: item.path, identity: item.identity,
       extensions: validateGrants(item.extensions ?? []),
+      schedules: item.hidden || item.schedules === undefined ? [] : validateSchedules(item.schedules),
       settings: validateSettings(item.settings), lastSession: item.lastSession, hidden: item.hidden }
   })
 }
@@ -178,7 +205,24 @@ export class HostStore {
     if (!item) throw new Error('未登记此项目')
     // Only the native folder picker can reactivate the same directory. Require new grants.
     const settings: Settings = { ...item.settings, approval: 'ask', allowShell: false }
-    this.save(this.entries.map(row => row === item ? { ...item, settings, extensions: [], hidden: true } : row))
+    this.save(this.entries.map(row => row === item ? { ...item, settings, extensions: [], schedules: [], hidden: true } : row))
+  }
+
+  schedules(workspaceId: string): ScheduledTask[] {
+    return structuredClone(this.entry(workspaceId).schedules ?? [])
+  }
+
+  // Enumerating timers must not probe potentially unavailable project folders.
+  // The scheduler rechecks directory identity before dispatching a turn.
+  allSchedules(): { workspaceId: string; tasks: ScheduledTask[] }[] {
+    return this.entries.flatMap(({ workspaceId, hidden, schedules }) =>
+      !hidden && schedules?.length ? [{ workspaceId, tasks: structuredClone(schedules) }] : [])
+  }
+
+  saveSchedules(workspaceId: string, tasks: ScheduledTask[]): void {
+    const item = this.entry(workspaceId)
+    const schedules = validateSchedules(tasks)
+    this.save(this.entries.map(row => row === item ? { ...item, schedules } : row))
   }
 
   checkExtensionPath(path: string) {

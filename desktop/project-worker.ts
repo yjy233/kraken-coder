@@ -2,12 +2,13 @@ import type { ExtensionGrant } from './extension-grants.js'
 import type { BrowserRequest } from './browser-tool.js'
 import { utilityProcess } from 'electron'
 import { join } from 'node:path'
-import type { Activity, GoalState, Project, ServerFrame } from './shared.js'
+import type { Activity, GoalState, Project, ServerFrame, TurnState } from './shared.js'
 
 interface Delegate {
   browser(worker: ProjectWorker, session: string, request: BrowserRequest, signal: AbortSignal): Promise<unknown>
   activity(worker: ProjectWorker, status: Activity[]): void
   goal(worker: ProjectWorker, sessionId: string, goal: GoalState): void
+  scheduledState(worker: ProjectWorker, sessionId: string, status: TurnState['status']): void
   frame(worker: ProjectWorker, token: string, frame: ServerFrame): void
   exit(worker: ProjectWorker, unexpected: boolean): void
 }
@@ -71,6 +72,8 @@ export class ProjectWorker {
         this.activity = data.activity
       } else if (data.type === 'goal') {
         delegate.goal(this, data.sessionId, data.goal)
+      } else if (data.type === 'scheduled-state') {
+        delegate.scheduledState(this, data.sessionId, data.status)
       } else if (data.type === 'frame') {
         if (this.tokens.has(data.token)) delegate.frame(this, data.token, data.frame)
       } else if (data.type === 'reply') {

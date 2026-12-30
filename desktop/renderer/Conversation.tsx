@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -9,7 +9,7 @@ import { pretty, type Item, type Timeline, type ToolItem } from './session.js';
 import type { Workspace } from './useWorkspace.js';
 import type { SessionSnapshot } from '../../src/server/protocol.js';
 import { AgentCard } from './AgentCard.js';
-import { CanvasCard, CanvasFence, safeMarkdown } from './CanvasCard.js';
+import { CanvasCard, CanvasFence, CanvasNavigation, safeMarkdown } from './CanvasCard.js';
 import { ChatImage, ImageTarget, MarkdownImage, markdownUrl } from './ChatImage.js';
 import { parseCanvas } from '../../src/client/canvas.js';
 
@@ -144,6 +144,10 @@ export function Transcript({ workspace: w, timeline }: { workspace: Workspace; t
   const current = w.current!;
   const running = current.turn?.status === 'running';
   const demo = w.view?.project.settings.provider === 'demo';
+  const openLink = useCallback((url: string) => {
+    if (w.target) void window.kraken.browser(w.target, { action: 'open-link', url })
+      .catch(() => w.setNotice('无法打开画布链接，请检查网址和当前会话。'));
+  }, [w.target, w.setNotice]);
   function bottom() {
     const container = scroll.current;
     if (container) container.scrollTop = container.scrollHeight;
@@ -159,7 +163,7 @@ export function Transcript({ workspace: w, timeline }: { workspace: Workspace; t
     resize.observe(content);
     return () => resize.disconnect();
   }, []);
-  return <ImageTarget.Provider value={w.target}><div className="transcript">
+  return <ImageTarget.Provider value={w.target}><CanvasNavigation.Provider value={openLink}><div className="transcript">
     <div className="scroll" ref={scroll} onScroll={e => {
       const el = e.currentTarget;
       follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
@@ -178,7 +182,7 @@ export function Transcript({ workspace: w, timeline }: { workspace: Workspace; t
       </div>
     </div>
     {jump && <button className="icon jump" onClick={bottom} aria-label="滚动到底部"><ArrowDown /></button>}
-  </div></ImageTarget.Provider>;
+  </div></CanvasNavigation.Provider></ImageTarget.Provider>;
 }
 
 function Preview({ preview }: { preview: string }) {

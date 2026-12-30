@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { canvasFrame, canvasPolicy } from '../client/canvas.js';
 import { localImage } from '../tools/images.js';
 import { errorText } from '../core/validation.js';
 import { AgentServiceError, createAgentService, type AgentServiceOptions } from './agent-service.js';
@@ -82,6 +83,11 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
       const url = new URL(req.url ?? '/', origin), path = url.pathname;
       if (!path.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'method_not_allowed', 'Use GET');
+        if (path === '/canvas-frame.html') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': canvasPolicy });
+          res.end(req.method === 'HEAD' ? undefined : canvasFrame);
+          return;
+        }
         const asset = Object.hasOwn(assets, path) ? assets[path]! : undefined;
         if (!asset) return fail(404, 'not_found', 'Not found');
         let content: Buffer;

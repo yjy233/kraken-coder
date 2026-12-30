@@ -6,6 +6,7 @@ const local = [
   ['/model', '选择平台和模型'],
   ['/context', '设置最大上下文窗口和自动压缩阈值'],
   ['/settings', '打开项目设置'],
+  ['/schedule', '新建或管理当前项目的定时任务'],
   ['/skills', '查看技能，插入对话或添加本地技能'],
   ['/plugins', '管理本地插件、Hooks 和 MCP'],
   ['/chrome', '打开或切换到本会话独立的外部 Chrome 窗口'],

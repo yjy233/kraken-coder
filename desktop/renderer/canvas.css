@@ -18,6 +18,13 @@
 .canvas-mode button[aria-pressed=true] { color: var(--ink); background: #fff; box-shadow: 0 1px 3px #17243b1c; }
 .canvas-content { max-height: min(50vh, 480px); overflow: auto; user-select: text; }
 .canvas-content img { display: block; width: 100%; height: auto; pointer-events: none; }
+.canvas-linked { position: relative; aspect-ratio: 3 / 2; width: 100%; overflow: hidden; }
+.canvas-html { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; }
+.canvas-destination {
+  position: absolute; bottom: 0; left: 0; max-width: 100%; pointer-events: none;
+  padding: 3px 8px; border-radius: 0 6px 0 0; background: #17243b; color: white; font-size: 11px;
+}
+.canvas-document .canvas-link { display: inline; padding: 0; color: var(--blue); text-decoration: underline; }
 .canvas-content pre.canvas-source {
   padding: 18px 20px; margin: 0; border-radius: 0; background: #fcfcfd; color: #303643;
   white-space: pre; max-width: none; width: max-content; min-width: 100%;

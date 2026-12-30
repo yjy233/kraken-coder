@@ -40,7 +40,17 @@ async function capture(name) {
   if (!shot) return
   await wait(300)
   fs.mkdirSync(shot, { recursive: true })
-  fs.writeFileSync(join(shot, name + '.png'), (await win().webContents.capturePage()).resize({ width: 1140 }).toPNG())
+  // Chromium can discard a compositor surface during a window focus change.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const image = await win().webContents.capturePage()
+      fs.writeFileSync(join(shot, name + '.png'), image.resize({ width: 1140 }).toPNG())
+      return
+    } catch (error) {
+      if (error.message !== 'UnknownVizError' || attempt >= 2) throw error
+      await wait(200)
+    }
+  }
 }
 async function send(message) {
   await until(() => present('textarea'), 'composer')
@@ -61,6 +71,7 @@ async function smoke() {
   await click('.welcome button.open')
   await until(() => present('textarea'), 'project and worker handshake')
   await capture('project')
+  await require('./live-schedules.cjs')({ run, present, click, until, text, send, capture, idle, win })
   await require('./live-window.cjs')({ run, present, click, until, text, send, capture, idle })
   await until(async () => (await text()).includes(proof), 'read random marker')
   await capture('read')
@@ -122,6 +133,7 @@ async function smoke() {
   await idle()
   await require('./live-chrome.cjs')({ run, present, click, until, text, send, capture, idle })
   await require('./live-context.cjs')({ run, present, click, until, text, send, capture, idle, win })
+  await require('./live-canvas-links.cjs')({ run, present, click, until, text, send, capture, idle, win })
   await require('./extensions.cjs')({ root, win, run, present, click, until, text, send, capture, idle })
 }
 app.on('web-contents-created', (_, contents) => {

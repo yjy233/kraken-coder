@@ -1,5 +1,5 @@
 import { classifyImage } from '/images.js';
-import { parseCanvas, canvasImage } from '/canvas.js';
+import { parseCanvas, canvasImage, canvasLinks, mountCanvas } from '/canvas.js';
 import { AgentClient } from '/client.js';
 import { projectAgents, visibleItem, busyAgent, agentLabels } from '/agents.js';
 
@@ -727,11 +727,29 @@ function canvasElement(card) {
   const body = node('div', 'canvas-body');
   const source = node('pre', 'canvas-source', card.content);
   source.hidden = true;
-  const image = canvasImage(card);
-  if (image) {
+  const links = canvasLinks(card);
+  const image = links ? undefined : canvasImage(card);
+  const failed = () => body.replaceChildren(node('p', '', '预览失败，请查看源码。'));
+  if (links) {
+    const view = node('div', 'canvas-page');
+    const frame = node('iframe', 'canvas-html');
+    const hint = node('div', 'canvas-link-hint');
+    const address = node('span');
+    hint.append(address);
+    frame.title = card.title;
+    frame.setAttribute('sandbox', 'allow-same-origin');
+    frame.onload = () => {
+      if (!mountCanvas(frame, links, url => window.open(url, '_blank', 'noopener,noreferrer'),
+        url => { address.textContent = url; })) failed();
+    };
+    frame.onerror = failed;
+    frame.src = '/canvas-frame.html';
+    view.append(frame);
+    body.append(view, hint);
+  } else if (image) {
     const img = node('img');
     img.alt = card.title; img.draggable = false;
-    img.onerror = () => { body.replaceChildren(node('p', '', '预览失败，请查看源码。')); };
+    img.onerror = failed;
     img.src = image; body.append(img);
   } else if (card.format === 'markdown') renderRichText(body, card.content);
   else { body.append(node('pre', '', card.content)); mode.hidden = true; }

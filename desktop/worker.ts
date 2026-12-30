@@ -48,6 +48,27 @@ async function run(method: string, [session, a, b, c, d]: any[]) {
       return
     case 'getGoal': return goals.get(session)
     case 'goalAction': return goals.action(session, a, b)
+    case 'startScheduled': {
+      // The host creates a fresh session. Follow only its first turn, even if
+      // the user adds a follow-up or a background job later wakes the session.
+      let turnId: string | undefined
+      let announced = false
+      const off = service.subscribe(session, frame => {
+        if (frame.type === 'event' && !announced && (frame.event.type === 'turn.input' ||
+            (frame.event.type === 'message' && (frame.event.message as { role?: string })?.role === 'user'))) {
+          // Only now is the first prompt available to the session index.
+          announced = true
+          channel.postMessage({ type: 'scheduled-state', sessionId: session, status: 'running' })
+        }
+        if (frame.type !== 'state' || !frame.turn) return
+        turnId ??= frame.turn.id
+        if (turnId !== frame.turn.id || frame.turn.status === 'running') return
+        off()
+        channel.postMessage({ type: 'scheduled-state', sessionId: session, status: frame.turn.status })
+      })
+      try { return await service.startTurn(session, a) }
+      catch (error) { off(); throw error }
+    }
     case 'startTurn': return service.startTurn(session, a)
     case 'approve': return service.approve(session, a, b)
     case 'answerQuestion': return service.answerQuestion(session, a, b)

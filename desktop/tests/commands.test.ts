@@ -14,6 +14,12 @@ test('client commands preserve the full goal, accept goal controls, and keep inv
   for (const demo of [true, false]) assert.equal(suggestions('/cont', demo)[0]?.[0], '/context');
 });
 
+test('schedule management stays local for both Demo and online projects', () => {
+  assert.deepEqual(parseCommand('/schedule'), { name: '/schedule', args: '' });
+  assert.deepEqual(parseCommand('/schedule extra'), { name: '/schedule', args: 'extra' });
+  for (const demo of [true, false]) assert.deepEqual(suggestions('/sch', demo).map(([name]) => name), ['/schedule']);
+});
+
 test('file paths, unknown commands, slash-like prose and Demo inputs still reach the provider', () => {
   for (const message of ['/agents', '/ask', '/files', '/read README.md', '/search TODO', '/skill example', '/fix',
     '/model/foo', '/usr/bin/env', '/archive.txt', '运行 /new', '/unknown', '/delete-me']) {

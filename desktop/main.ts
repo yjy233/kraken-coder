@@ -1,16 +1,18 @@
 import { ExternalChrome } from './chrome.js'
 import { SideBrowser } from './browser.js'
 import type { BrowserRequest } from './browser-tool.js'
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, safeStorage, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, protocol, safeStorage, session } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { canvasFrame, canvasPolicy } from '../src/client/canvas.js'
 import { imagePath, localImage } from '../src/tools/images.js'
 import { listChatModels } from '../src/providers/models.js'
 import { HostStore, validateEndpoint, validateSettings } from './host-store.js'
 import { checkedKey, Vault } from './vault.js'
 import { manageExtensions } from './manage-extensions.js'
 import { ProjectWorker } from './project-worker.js'
-import type { Activity, ActivityMap, BrowserControl, ChromeControl, GoalState, Project, ProjectView, HostEvent, ServerFrame, Target } from './shared.js'
+import { Scheduler } from './scheduler.js'
+import type { Activity, ActivityMap, BrowserControl, ChromeControl, GoalState, Project, ProjectView, HostEvent, ServerFrame, Target, TurnState } from './shared.js'
 
 const origin = 'kraken://app/'
 const assets: Record<string, string> = {
@@ -23,6 +25,7 @@ const idle = new Map<ProjectWorker, NodeJS.Timeout>()
 const locks = new Map<string, Promise<unknown>>()
 const vault = new Vault(safeStorage)
 let store: HostStore
+let scheduler: Scheduler
 let win: BrowserWindow | undefined
 let browser: SideBrowser | undefined
 let chrome: ExternalChrome | undefined
@@ -83,6 +86,7 @@ const delegate = {
     const old = worker.activity
     worker.activity = next
     onIdle(worker)
+    if (old.length && !next.length) scheduler.wake()
     emit({ type: 'activity', activity: summary() })
     if (closing || win?.isFocused() || !Notification.isSupported()) return
     for (const item of next) {
@@ -100,6 +104,12 @@ const delegate = {
     const workspaceId = worker.project.workspaceId
     if (workers.get(workspaceId) === worker) emit({ type: 'goal', target: { workspaceId, sessionId }, goal })
   },
+  scheduledState(worker: ProjectWorker, sessionId: string, status: TurnState['status']) {
+    const id = worker.project.workspaceId
+    if (workers.get(id) !== worker) return
+    if (status === 'running') return emit({ type: 'schedules', workspaceId: id })
+    void serial(id, async () => scheduler.finish(id, sessionId, status)).catch(() => scheduler.wake())
+  },
   frame(worker: ProjectWorker, token: string, frame: ServerFrame) {
     if (workers.get(worker.project.workspaceId) === worker && win && !win.isDestroyed()) {
       win.webContents.send('kraken:frame', token, frame)
@@ -111,13 +121,15 @@ const delegate = {
     const id = worker.project.workspaceId
     if (workers.get(id) !== worker) return
     workers.delete(id)
+    if (unexpected) void serial(id, async () => scheduler.disconnected(id)).catch(() => scheduler.wake())
+    scheduler.wake()
     if (browser?.target.workspaceId === id) closeBrowser()
     if (unexpected) emit({ type: 'disconnected', workspaceId: id, message: '项目进程已中断，重新连接后请核实上次操作的结果。' })
     emit({ type: 'activity', activity: summary() })
   },
 }
 
-async function view(project: Project): Promise<ProjectView> {
+async function connect(project: Project) {
   const { workspaceId: id, settings } = project
   const home = store.home(id)
   let entry = { key: '', temporary: false }
@@ -126,9 +138,9 @@ async function view(project: Project): Promise<ProjectView> {
     catch {
       // Allow recovery without destroying inaccessible ciphertext or sending an unauthenticated request.
       if (workers.has(id)) throw new Error('无法读取凭证，请检查系统钥匙串')
-      return { project, sessions: [], hasKey: false, temporaryKey: false }
+      return { worker: undefined, hasKey: false, temporaryKey: false }
     }
-    if (!entry.key && settings.provider === 'responses') return { project, sessions: [], hasKey: false, temporaryKey: false }
+    if (!entry.key && settings.provider === 'responses') return { worker: undefined, hasKey: false, temporaryKey: false }
   }
   let worker = workers.get(id)
   if (!worker) {
@@ -139,7 +151,39 @@ async function view(project: Project): Promise<ProjectView> {
   }
   await worker.ready
   onIdle(worker)
-  return { project, sessions: await worker.send('sessions'), hasKey: !!entry.key, temporaryKey: entry.temporary }
+  return { worker, hasKey: !!entry.key, temporaryKey: entry.temporary }
+}
+
+async function view(project: Project): Promise<ProjectView> {
+  const { worker, hasKey, temporaryKey } = await connect(project)
+  return { project, sessions: worker ? await worker.send('sessions') : [], hasKey, temporaryKey }
+}
+
+function createScheduler() {
+  return new Scheduler(store, {
+    serial,
+    busy: id => closing || !!workers.get(id)?.activity.length,
+    async prepare(id) {
+      // Do not reorder recent projects, switch the visible conversation or
+      // transfer an existing tab to an unattended turn.
+      const { worker } = await connect(store.get(id))
+      if (!worker || closing) throw new Error('当前项目无法启动')
+      const sessionId: string = (await worker.send('createSession')).id
+      return { sessionId, async start(prompt) {
+        if (closing) throw new Error('应用正在退出')
+        await worker.send('startScheduled', sessionId, prompt)
+      } }
+    },
+    changed: workspaceId => emit({ type: 'schedules', workspaceId }),
+    finished(workspaceId, task) {
+      if (closing || win?.isFocused() || !Notification.isSupported()) return
+      const { sessionId, status } = task.runs[0]
+      const title = status === 'completed' ? '已完成' : status === 'cancelled' ? '已停止' : '未完成'
+      const note = new Notification({ title: 'Kraken · 定时任务' + title, body: task.name })
+      note.on('click', () => show(sessionId ? { workspaceId, sessionId } : undefined))
+      note.show()
+    },
+  })
 }
 
 function checkedId(id: unknown): string {
@@ -157,7 +201,7 @@ function detach() {
   ++windowGeneration
   for (const worker of workers.values()) for (const token of worker.tokens) release(token)
 }
-const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels'])
+const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels', 'listSchedules', 'saveSchedule', 'scheduleAction'])
 const sessionMutations = new Set(['archiveSession', 'restoreSession', 'deleteSession'])
 const sessionCommands = new Set([...sessionMutations, 'watch', 'getGoal', 'goalAction', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'answerQuestion', 'queueInput', 'removeInput', 'resumeFollowUps'])
 async function request(method: string, args: unknown[]) {
@@ -210,10 +254,14 @@ async function request(method: string, args: unknown[]) {
     if (method === 'forgetProject') {
       await worker?.close(false)
       store.forget(id)
+      scheduler.wake()
       return
     }
     if (method === 'openRecent') return view(store.open(id))
     store.get(id)
+    if (method === 'listSchedules') return scheduler.list(id)
+    if (method === 'saveSchedule') return scheduler.save(id, a, b)
+    if (method === 'scheduleAction') return scheduler.action(id, a, b)
     if (method === 'saveSettings') {
       const settings = validateSettings(a)
       const home = store.home(id)
@@ -307,7 +355,11 @@ function show(target?: Target) {
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
-  window.webContents.on('did-start-loading', detach)
+  // Canvas subframes load during a live turn. Only replacing the top-level
+  // document invalidates renderer subscriptions and session-owned browsers.
+  window.webContents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) detach()
+  })
   window.webContents.on('render-process-gone', () => { detach(); if (!closing) window.reload() })
   window.on('closed', () => { detach(); win = undefined })
   window.once('ready-to-show', () => window.show())
@@ -328,6 +380,7 @@ async function shutdown() {
     if (result.response !== 1) { show(); return }
   }
   closing = true
+  scheduler?.stop()
   await Promise.allSettled([...locks.values()])
   await Promise.allSettled([...workers.values()].map(worker => worker.close(true)))
   closeBrowser()
@@ -344,12 +397,17 @@ else {
   app.on('before-quit', event => { if (!stopped) { event.preventDefault(); void shutdown() } })
   void app.whenReady().then(() => {
     store = new HostStore(app.getPath('userData'))
+    scheduler = createScheduler()
+    powerMonitor.on('resume', () => scheduler.wake())
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' },
     ]))
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
     protocol.handle('kraken', async ({ url }) => {
+      if (url === origin + 'canvas-frame.html') return new Response(canvasFrame, { headers: {
+        'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': canvasPolicy, 'Referrer-Policy': 'no-referrer',
+      } })
       const file = url.slice(origin.length)
       if (!url.startsWith(origin) || !Object.hasOwn(assets, file)) return new Response(null, { status: 404 })
       return new Response(new Uint8Array(await readFile(join(__dirname, file))), { headers: {
@@ -366,5 +424,6 @@ else {
       } catch (error) { return { ok: false, message: error instanceof Error ? error.message : '请求失败' } }
     })
     show()
+    scheduler.start()
   }).catch(error => { dialog.showErrorBox('Kraken 启动失败', String(error)); app.quit() })
 }

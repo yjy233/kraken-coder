@@ -123,6 +123,7 @@ export function useWorkspace() {
   useEffect(() => {
     const stop = api.onHostEvent(event => {
       if (event.type === 'activity') setActivity(event.activity);
+      if (event.type === 'schedules' && event.workspaceId === active.current?.workspaceId) void refresh(event.workspaceId);
       if (event.type === 'goal' && event.target.workspaceId === active.current?.workspaceId
           && event.target.sessionId === active.current.sessionId) {
         ++goalVersion.current;

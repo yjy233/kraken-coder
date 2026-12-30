@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Archive, ArrowUp, Check, AppWindow, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
+  Archive, ArrowUp, CalendarClock, Check, AppWindow, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
   Globe, Keyboard, Layers3, ListEnd, LoaderCircle, MessageCircle, Monitor, PanelLeft, PanelRight,
   Plus, Puzzle, RotateCw, Search, Settings2, ShieldCheck, Slash, Sparkles, Square, SquarePen, Terminal, Workflow, X,
 } from 'lucide-react';
@@ -20,6 +20,7 @@ import { ArchivesDialog, DeleteDialog, SessionMenu } from './SessionActions.js';
 import './main.css';
 import './questions.css';
 import { ExtensionsDialog } from './Extensions.js';
+import { SchedulesDialog } from './Schedules.js';
 
 function ActivityDot({ activity }: { activity?: Activity }) {
   if (!activity) return null;
@@ -37,7 +38,7 @@ function when(timestamp: string) {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-type Modal = 'settings' | 'context' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | null;
+type Modal = 'settings' | 'context' | 'schedules' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | null;
 
 function Sidebar({ workspace: w, hide, show, remove }: {
   remove: (session: SessionSummary) => void;
@@ -51,6 +52,7 @@ function Sidebar({ workspace: w, hide, show, remove }: {
       {selected && <button disabled={w.opening} onClick={() => void w.create()}><SquarePen />新建会话<kbd>⌘N</kbd></button>}
       <button disabled={w.opening} onClick={() => void w.choose()}><FolderOpen />打开项目<kbd>⌘O</kbd></button>
       {!!w.projects.length && <button onClick={() => show('search')}><Search />搜索<kbd>⌘K</kbd></button>}
+      {selected && <button aria-label="定时任务" disabled={w.opening} onClick={() => show('schedules')}><CalendarClock />定时任务</button>}
       {selected && <button disabled={w.opening || w.offline} onClick={() => show('archives')}><Archive />已归档会话</button>}
     </nav>
     <div className="side-caption">最近项目{!!w.projects.length && <button className="icon" disabled={w.opening} aria-label="添加项目"
@@ -298,7 +300,7 @@ function App() {
       {!project && !w.opening ? <Welcome workspace={w} /> : w.current && project ? <div className={'workspace' + (empty ? ' empty' : '')}>
         {!empty && <Transcript key={w.key} workspace={w} timeline={timeline} />}
         <Composer key={w.key} workspace={w} empty={empty} modal={modal} close={close} actions={{
-          settings, context: () => show('context'), review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
+          settings, context: () => show('context'), schedules: () => show('schedules'), review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
           remove: askDelete, extensions: show, help: () => show('help'),
         }} />
       </div> : <div className="loading">{w.opening || w.target && !w.offline ? <LoaderCircle className="spin" /> :
@@ -307,6 +309,7 @@ function App() {
     {inspecting && <Inspector key={w.key} workspace={w} timeline={timeline} close={() => setPane(null)} />}
     {browsing && w.target && <Browser key={w.key} workspace={w} target={w.target} hidden={!!modal} close={() => setPane(null)} />}
     {modal === 'delete' && deleting && <DeleteDialog session={deleting} workspace={w} close={close} />}
+    {modal === 'schedules' && project && <SchedulesDialog key={project.workspaceId} workspace={w} close={close} />}
     {modal === 'archives' && w.view && <ArchivesDialog workspace={w} close={close} remove={askDelete} />}
     {modal === 'help' && project && <Dialog title="斜杠命令" close={close}>
       <p>在输入框中键入 /，使用 ↑ ↓ 选择，Tab 补全，Enter 确认。输入 $ 可搜索技能。</p>
@@ -330,7 +333,7 @@ function App() {
       </div>
     </Dialog>}
     {modal === 'forget' && remove && <Dialog title="移出最近项目？" close={close}>
-      <p>将「{remove.name}」移出最近项目列表，保留本地文件和会话历史。</p>
+      <p>将「{remove.name}」移出最近项目列表并删除该项目的定时任务。已有会话和本地文件会保留。</p>
       <div className="dialog-actions"><button className="secondary" onClick={close}>取消</button>
         <button className="primary" onClick={() => { void w.forget(remove.workspaceId); close(); }}>移出列表</button></div>
     </Dialog>}

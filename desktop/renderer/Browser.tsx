@@ -26,6 +26,8 @@ export function Browser({ target, workspace, hidden, close }: { target: Target; 
 
   useLayoutEffect(() => {
     const stop = window.kraken.onHostEvent(event => {
+      if (event.type === 'browser-open' && event.target.workspaceId === target.workspaceId &&
+        event.target.sessionId === target.sessionId) { setDraft(undefined); setError(''); }
       if (event.type === 'browser-state' && event.target.workspaceId === target.workspaceId &&
         event.target.sessionId === target.sessionId) setState(event.state);
     });
@@ -83,7 +85,9 @@ export function Browser({ target, workspace, hidden, close }: { target: Target; 
       {!url && <div className="browser-empty">
         <Globe />
         <strong>在这里浏览网页</strong>
-        <p>输入网址，或让 Agent 打开页面。每次操作都需要你批准。</p>
+        <p>输入网址，或点击画布中的链接。
+          {workspace.view?.project.settings.approval === 'read-only' ? '只读模式下 Agent 不能操作浏览器。'
+            : workspace.view?.project.settings.approval === 'full-auto' ? '完全权限下 Agent 可直接操作浏览器。' : 'Agent 操作浏览器时会请求你批准。'}</p>
         <small>切换会话后清除浏览数据</small>
       </div>}
     </div>

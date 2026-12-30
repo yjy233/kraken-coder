@@ -100,10 +100,12 @@ export class SideBrowser {
       this.closePage()
     } else {
       const wc = this.view?.webContents
-      if (!this.bounds) throw new Error('请先展开浏览器')
+      if (!this.bounds && control?.action !== 'open-link') throw new Error('请先展开浏览器')
       switch (control?.action) {
+        case 'open-link':
         case 'navigate': {
           const url = webAddress(control.url)
+          if (control.action === 'open-link') this.emit({ type: 'browser-open', target: this.target })
           void (this.view ?? this.create()).webContents.loadURL(url).catch(() => { /* did-fail-load handles errors */ })
           break
         }

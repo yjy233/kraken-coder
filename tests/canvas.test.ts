@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseCanvas } from '../src/client/canvas.js';
+import { canvasUrl, parseCanvas } from '../src/client/canvas.js';
 import { canvasTool } from '../src/tools/canvas.js';
 import { ToolRegistry } from '../src/tools/registry.js';
 import { reference } from '../src/learning/reference.js';
 
 const valid = { title: '架构图', format: 'svg', content: '<svg viewBox="0 0 40 20"><text>Kraken</text></svg>' };
+
+test('Canvas links accept only absolute HTTP(S) URLs without credentials or ambiguous characters', () => {
+  assert.equal(canvasUrl('https://example.org/新闻?q=a&tag=1#test'), 'https://example.org/%E6%96%B0%E9%97%BB?q=a&tag=1#test');
+  assert.equal(canvasUrl('http://localhost:9876'), 'http://localhost:9876/');
+  for (const value of [null, 12, '/relative', '//example.org', 'news.html', '#id', 'http:///foo', 'javascript:alert(1)',
+    'file:///etc/hosts', 'data:text/plain,open', 'kraken://app/index.html', 'https://user:secret@example.org',
+    'https://example.org/\n', 'https://example.org/\u202eevil', 'https://example.org\\evil', 'https://example.org/' + 'a'.repeat(4096)]) {
+    assert.equal(canvasUrl(value), undefined);
+  }
+});
 
 function executeCanvas(args: unknown) {
   const registry = new ToolRegistry({ algorithms: reference, policy: 'read-only', shellEnabled: false,
