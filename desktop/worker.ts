@@ -20,8 +20,7 @@ async function boot(project: Project, home: string, key: string | null, initial:
   const { provider, model, baseUrl, approval, allowShell, reasoningEffort, contextWindowTokens, contextChars, contextCompactRatio } = project.settings
   service = await createAgentService({
     workspace: project.path, home, isolated: true, apiKey: key, allowShell,
-    config: { ...defaults, provider, model, baseUrl, approval,
-      ...(provider === 'demo' ? {} : { reasoningEffort, contextWindowTokens, contextChars, contextCompactRatio }) },
+    config: { ...defaults, provider, model, baseUrl, approval, reasoningEffort, contextWindowTokens, contextChars, contextCompactRatio },
     hostCatalog: workspace => desktopCatalog(workspace, grants),
     hostTools: id => [browserTool(id, browser.call), browserTool(id, browser.call, 'chrome'), ...goals.tools(id)],
     onActivity: () => channel.postMessage({ type: 'activity', activity: service?.activity() ?? [] }),

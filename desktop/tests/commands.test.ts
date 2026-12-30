@@ -10,6 +10,8 @@ test('client commands preserve the full goal, accept goal controls, and keep inv
   assert.deepEqual(parseCommand('/goal resume work'), { name: '/goal', args: 'resume work' });
   assert.deepEqual(parseCommand('/delete more'), { name: '/delete', args: 'more' });
   assert.deepEqual(parseCommand('/archive'), { name: '/archive', args: '' });
+  assert.deepEqual(parseCommand('/context'), { name: '/context', args: '' });
+  for (const demo of [true, false]) assert.equal(suggestions('/cont', demo)[0]?.[0], '/context');
 });
 
 test('file paths, unknown commands, slash-like prose and Demo inputs still reach the provider', () => {

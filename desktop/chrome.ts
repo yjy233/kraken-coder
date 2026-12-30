@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { browserAction, webAddress, type BrowserAction, type BrowserRequest } from './browser-tool.js'
 import { pageAction } from './browser-page.js'
+import { markControlledTab } from './chrome-marker.js'
 import { ChromePipe } from './chrome-pipe.js'
 import type { ChromeControl, ChromeState } from './shared.js'
 
@@ -77,6 +78,11 @@ export class ExternalChrome {
       }
       tab.session = (await pipe.send('Target.attachToTarget', { targetId: id, flatten: true })).sessionId
       await pipe.send('Page.enable', {}, tab.session)
+      // Chrome's automation infobar describes the entire window. Mark only the
+      // original tab, including its initial blank document and future navigations.
+      await pipe.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `(${markControlledTab.toString()})()`, worldName: 'KrakenTabMarker', runImmediately: true,
+      }, tab.session)
       await pipe.send('Page.setInterceptFileChooserDialog', { enabled: true }, tab.session)
       const { frameTree: { frame } } = await pipe.send('Page.getFrameTree', {}, tab.session)
       tab.frame = frame.id
@@ -154,7 +160,7 @@ export class ExternalChrome {
           throw new Error('Chrome 页面已变化，请重新确认')
         }
         if (new URL(webAddress(tab.url)).origin !== new URL(command.url).origin) {
-          return { redirected: true, message: 'Redirected to another origin. Use snapshot to inspect with approval.' }
+          return { redirected: true, message: 'Redirected to another origin. Use snapshot to inspect the new page.' }
         }
         return this.evaluate(tab, { action: 'snapshot' }, active)
       }

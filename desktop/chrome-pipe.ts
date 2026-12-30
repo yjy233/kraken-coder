@@ -43,7 +43,7 @@ export class ChromePipe {
       const env = Object.fromEntries(['HOME', 'TMPDIR', 'USER', 'LANG', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
         'SystemRoot', 'LOCALAPPDATA', 'TEMP'].flatMap(k => process.env[k] ? [[k, process.env[k]]] : []))
       this.child = spawn(binary, [
-        '--user-data-dir=' + folder, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
+        '--user-data-dir=' + folder, '--remote-debugging-pipe', '--enable-automation', '--no-first-run', '--no-default-browser-check',
         '--disable-background-networking', '--disable-sync', '--disable-extensions', '--disable-component-update',
         '--disable-default-apps', '--disable-search-engine-choice-screen', '--use-mock-keychain', '--password-store=basic', 'about:blank',
       ], { env, cwd: folder, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })

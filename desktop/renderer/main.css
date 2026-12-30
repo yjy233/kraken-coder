@@ -216,7 +216,7 @@ textarea::placeholder, input::placeholder { color: #9197a2; }
   border-radius: 15px; box-shadow: 0 12px 35px #15284914, 0 2px 8px #15284907;
   overflow-y: auto; overscroll-behavior: contain; scroll-padding: 6px;
 }
-.empty .compose:has(.command-menu) + .suggestions { visibility: hidden; }
+.empty .compose:has(.command-menu) ~ .suggestions { visibility: hidden; }
 .empty .command-menu { top: calc(100% + 8px); bottom: auto; max-height: 230px; }
 .command-menu button { height: 36px; width: 100%; justify-content: flex-start; padding: 8px 11px; gap: 12px; font-size: 12.5px; color: var(--muted); }
 .command-menu button[aria-selected=true] { color: #485873; background: #eef3fb; }
@@ -243,8 +243,8 @@ textarea::placeholder, input::placeholder { color: #9197a2; }
   font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .goal-detail p + p { margin-top: 4px; color: var(--muted); }
-.goal-hint { padding-block: 5px; height: auto; min-height: 37px; color: var(--blue); }
-.suggestions { justify-content: center; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
+.goal-hint { color: var(--blue); }
+.suggestions { justify-content: center; gap: 8px; margin-top: 5px; flex-wrap: wrap; }
 .suggestions button { border: 1px solid var(--line); font-size: 12.5px; color: #505767; padding: 8px 12px; border-radius: 12px; }
 .suggestions svg.lucide { width: 15px; height: 15px; color: #707a8e; }
 .suggestions code { color: #858b95; font-size: 11px; }
@@ -475,7 +475,7 @@ input:not([type=checkbox]):read-only { background: var(--soft); color: var(--mut
   .intro img { width: 45px; height: 45px; margin-bottom: 11px; }
   .compose textarea { min-height: 48px; }
   .compose-foot { height: 30px; }
-  .suggestions { margin-top: 14px; }
+  .suggestions { margin-top: 2px; }
   .inspect-scroll section { padding-block: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -567,13 +567,19 @@ input:not([type=checkbox]):read-only { background: var(--soft); color: var(--mut
 }
 
 /* Keep exact counts in the context tooltip while leaving room for the input shortcuts. */
-.model-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.model-controls { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
 .budget-edit { padding: 0 3px; color: var(--blue); }
 .effort-value { color: var(--muted); font-size: 11.5px; }
-.compose-foot:has(.context-meter) { justify-content: space-between; padding-inline: 10px 3px; }
+.compose-foot:has(.context-meter) { justify-content: space-between; padding-inline: 10px 3px; gap: 8px; }
+.compose-foot > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .context-meter {
   position: relative; padding: 5px 7px; gap: 6px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums;
+  flex: none; max-width: 100%;
 }
+.context-meter > strong { font-weight: 520; color: var(--text); }
+.context-meter > span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
+.context-meter > svg { flex: none; }
+.context-meter > svg.lucide { width: 12px; height: 12px; }
 .context-meter [role=tooltip] {
   display: none; position: absolute; z-index: 3; bottom: calc(100% + 5px); right: 0; width: 265px;
   flex-direction: column; gap: 7px; background: white; text-align: left; padding: 13px;

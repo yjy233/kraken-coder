@@ -37,7 +37,7 @@ function when(timestamp: string) {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-type Modal = 'settings' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | null;
+type Modal = 'settings' | 'context' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | null;
 
 function Sidebar({ workspace: w, hide, show, remove }: {
   remove: (session: SessionSummary) => void;
@@ -184,9 +184,13 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
         </button>}
       </div>
     </div>
-    {local?.name === '/goal' ? <div className="compose-foot goal-hint">
-      {demo ? '输入离线指令作为目标，如 /goal /files' : '输入目标，每次启动或继续最多运行 5 轮。可随时暂停。'}
-    </div> : empty ? <div className="suggestions">
+    <div className="compose-foot">
+      {local?.name === '/goal' ? <span className="goal-hint">
+        {demo ? '输入离线指令作为目标，如 /goal /files' : '输入目标，每次启动或继续最多运行 5 轮。可随时暂停。'}
+      </span> : <span>{running ? 'Enter 调整当前任务  ·  ⌘ Enter 排到下一轮' : demo ? '离线 Demo 仅支持预设指令' : 'Shift + Enter 换行'}</span>}
+      <ContextUsage config={config} events={current.events} open={actions.context} />
+    </div>
+    {empty && local?.name !== '/goal' && <div className="suggestions">
       {demo ? <>
         <button onClick={() => fill('/agents')}><Workflow />并行子任务<code>/agents</code></button>
         <button onClick={() => fill('/files')}><Layers3 />列出文件<code>/files</code></button>
@@ -197,9 +201,6 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
         <button onClick={() => fill('找出当前项目的测试入口，并运行测试，分析失败原因。')}><Check />运行测试</button>
         <button onClick={() => fill('审查当前改动，指出可能引入的错误和缺少的测试。')}><Search />审查改动</button>
       </>}
-    </div> : <div className="compose-foot">
-      <span>{running ? 'Enter 调整当前任务  ·  ⌘ Enter 排到下一轮' : demo ? '离线 Demo 仅支持预设指令' : 'Shift + Enter 换行'}</span>
-      {!demo && <ContextUsage config={config} events={current.events} open={settings} />}
     </div>}
   </div>;
 }
@@ -297,7 +298,7 @@ function App() {
       {!project && !w.opening ? <Welcome workspace={w} /> : w.current && project ? <div className={'workspace' + (empty ? ' empty' : '')}>
         {!empty && <Transcript key={w.key} workspace={w} timeline={timeline} />}
         <Composer key={w.key} workspace={w} empty={empty} modal={modal} close={close} actions={{
-          settings, review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
+          settings, context: () => show('context'), review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
           remove: askDelete, extensions: show, help: () => show('help'),
         }} />
       </div> : <div className="loading">{w.opening || w.target && !w.offline ? <LoaderCircle className="spin" /> :
@@ -312,7 +313,8 @@ function App() {
       <div className="shortcuts command-help">{commands(project.settings.provider === 'demo').map(([name, description]) =>
         <div className="row" key={name}><code>{name}</code>{description}</div>)}</div>
     </Dialog>}
-    {modal === 'settings' && w.view && <SettingsDialog view={w.view} saved={w.saved} close={close} />}
+    {(modal === 'settings' || modal === 'context') && w.view &&
+      <SettingsDialog view={w.view} contextOnly={modal === 'context'} saved={w.saved} close={close} />}
     {modal === 'keys' && <Dialog title="快捷键" close={close}>
       <div className="shortcuts">{[['打开本地项目','⌘O'],['新建会话','⌘N'],['搜索项目与会话','⌘K'],['显示或隐藏侧栏','⌘B'],['变更审阅','⌘J'],['项目设置','⌘,'],['发送或调整当前任务','↵'],['排到下一轮','⌘↵'],['输入换行','⇧↵'],['查看斜杠命令','/']].map(([label, key]) =>
         <div className="row" key={key}>{label}<kbd>{key}</kbd></div>)}</div>

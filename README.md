@@ -40,10 +40,10 @@ npm run desktop:package
 
 双击 `desktop/release/Kraken Desktop-darwin-arm64/Kraken Desktop.app` 即可独立运行。打包脚本仅做本地临时签名，尚未通过 Apple 公证。项目测试所需的 Git、Node.js 等工具仍由本机提供。
 
-输入 `/` 查看命令。用 `/model` 选择 OpenRouter，首次选择时预填 `deepseek/deepseek-v4.1-flash-1214`。在线模型可以设置推理强度、最大上下文窗口和自动压缩比例。窗口支持自动识别、32K 到 1M 的预设，以及自定义 token 数。悬停输入框下方的用量可以查看最近一次请求的输入、输出和压缩阈值，点击即可调整。见[用量与压缩规则](docs/05-sessions-and-context.md#l4-的预算)。
+输入 `/` 查看命令。用 `/model` 选择 OpenRouter，首次选择时预填 `deepseek/deepseek-v4.1-flash-1214`。点击输入框右下方的**上下文窗口**，或输入 `/context`，在第一条消息前就能选自动识别、32K 至 1M 预设或自定义 token 数。在线模型还可设置推理强度。悬停查看最近一次请求的输入、输出和压缩阈值。见[用量与压缩规则](docs/05-sessions-and-context.md#l4-的预算)。
 
 - `/goal 修复失败的测试并验证` 启动目标，`/pause` 暂停，`/resume` 继续。主 Agent 每轮默认最多请求模型 2,000 次，连续 10 分钟无模型输出才触发空闲超时。
-- `/browser` 打开内置浏览器，完全权限下可连续操作。`/chrome` 打开当前会话专用的外部 Chrome，操作仍需逐次确认。
+- `/browser` 打开内置浏览器，`/chrome` 打开独立的外部 Chrome。受控标签页的标题带 `🔵 Kraken ·` 前缀。两者在完全权限下均可连续操作，只读模式禁止模型操作，其他模式逐次确认。
 - `/archive` 归档会话，`/restore` 恢复，`/delete` 确认后永久删除。Web 端也可通过会话菜单管理。
 - 离线 Demo 可试 `/canvas` 和 `/image logo.png`。在线模型可调用 `render_canvas`、`show_image`，也可用 Markdown 引用图片。[桌面操作与预览](docs/13-desktop-architecture.md#上下文窗口与推理强度)
 

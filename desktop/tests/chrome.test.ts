@@ -5,12 +5,12 @@ import { ToolRegistry } from '../../src/tools/registry.js'
 import { browserTool, type BrowserRequest } from '../browser-tool.js'
 import { ExternalChrome } from '../chrome.js'
 
-test('external Chrome navigation never launches the browser before manual approval', async () => {
+test('in ask mode external Chrome navigation never launches the browser before manual approval', async () => {
   const browser = new ExternalChrome(() => { assert.fail('Chrome must not open') })
   const signal = new AbortController().signal
   let approvals = 0
   const registry = new ToolRegistry({
-    policy: 'full-auto', shellEnabled: false, algorithms: reference, emit() {},
+    policy: 'ask', shellEnabled: false, algorithms: reference, emit() {},
     approve: async request => {
       approvals++
       assert.equal(request.name, 'chrome')

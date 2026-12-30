@@ -25,11 +25,11 @@ export const permissions = {
   'ask': '每次询问', 'read-only': '只读', 'auto-review': '自动审核', 'workspace-write': '工作区可写', 'full-auto': '完全权限',
 };
 const help: Record<Settings['approval'], string> = {
-  'ask': '写入文件或运行命令前，先向你确认。',
-  'read-only': '仅读取文件和更新计划，禁止写入与命令执行。',
-  'auto-review': '模型会自动审核操作，无法判断时再向你确认。',
-  'workspace-write': '可直接修改项目文件，运行命令前需要你确认。',
-  'full-auto': '文件修改、已启用的命令和内置浏览器操作将直接执行。页面内容会发送给模型。外部 Chrome 仍逐次确认。',
+  'ask': '写入文件、运行命令或操作浏览器前，先向你确认。',
+  'read-only': '仅读取文件和更新计划，禁止写入、运行命令和操作浏览器。',
+  'auto-review': '模型自动审核文件修改和命令，无法判断时向你确认。浏览器操作逐次确认。',
+  'workspace-write': '可直接修改项目文件，运行命令和操作浏览器前需要你确认。',
+  'full-auto': '文件修改、已启用的命令、内置浏览器和外部 Chrome 操作将直接执行。页面内容会发送给模型。',
 };
 const providers = [
   { name: '离线 Demo', provider: 'demo', url: '' },
@@ -39,11 +39,13 @@ const providers = [
   { name: 'Responses API', provider: 'responses', url: 'https://api.openai.com/v1' },
 ] as const;
 
-export function SettingsDialog({ view, close, saved }: {
-  view: ProjectView; close: () => void; saved: (view: ProjectView) => Promise<void>;
+export function SettingsDialog({ view, close, saved, contextOnly }: {
+  view: ProjectView; contextOnly: boolean; close: () => void; saved: (view: ProjectView) => Promise<void>;
 }) {
   const { settings: initial, workspaceId } = view.project;
   const [settings, setSettings] = useState(initial);
+  const windowField = useRef<HTMLSelectElement>(null);
+  useEffect(() => { if (contextOnly) windowField.current?.focus(); }, [contextOnly]);
   const [customWindow, setCustomWindow] = useState(!!initial.contextWindowTokens && !windows.includes(initial.contextWindowTokens));
   const [adjustFallback, setAdjustFallback] = useState(false);
   const tokens = settings.contextWindowTokens;
@@ -92,10 +94,10 @@ export function SettingsDialog({ view, close, saved }: {
       close();
     } catch (error) { setError(errorText(error)); setSaving(false); }
   }
-  return <Dialog title="项目设置" close={() => { if (!saving) close(); }}>
+  return <Dialog title={contextOnly ? '上下文窗口' : '项目设置'} close={() => { if (!saving) close(); }}>
     <form onSubmit={event => { event.preventDefault(); void submit(); }}>
       <fieldset disabled={saving}>
-        <div className="form-section">
+        {!contextOnly && <div className="form-section">
           <label>模型服务
             <select value={source} onChange={event => {
               const index = Number(event.target.value), selected = providers[index]!;
@@ -142,52 +144,57 @@ export function SettingsDialog({ view, close, saved }: {
                 {models.map(model => <option key={model} value={model}>{model}</option>)}
               </select>
             </div>}
-            <div className="model-controls">
-              <label>推理强度
-                <select aria-label="推理强度" value={settings.reasoningEffort}
-                  onChange={e => update({ reasoningEffort: e.target.value as Settings['reasoningEffort'] })}>
-                  {Object.entries(efforts).map(([value, label]) => <option key={value} value={value}>
-                    {value === 'auto' ? '模型默认' : label + ' · ' + value}
-                  </option>)}
-                </select>
-              </label>
-              <label>最大上下文窗口
-                <select aria-label="最大上下文窗口" value={windowMode} onChange={e => {
-                  const value = e.target.value;
-                  setCustomWindow(value === 'custom');
-                  update({ contextWindowTokens: value === 'auto' ? null : value === 'chars' ? 0 :
-                    value === 'custom' ? tokens || 131_072 : Number(value) });
-                }}>
-                  <option value="auto">自动识别</option>
-                  {windows.map(n => <option key={n} value={n}>{windowLabel(n)} tokens</option>)}
-                  <option value="custom">自定义 tokens</option>
-                  <option value="chars">按字符数限制</option>
-                </select>
-              </label>
-            </div>
-            {customWindow && <label>最大上下文窗口（tokens）
-              <input type="number" min={1} max={Number.MAX_SAFE_INTEGER} required value={tokens || ''}
-                onChange={e => update({ contextWindowTokens: Number(e.target.value) })} />
-            </label>}
-            {windowMode !== 'chars' && <label className="compression-ratio">自动压缩阈值
-              <input type="range" aria-label="自动压缩阈值" aria-valuetext={percent + '%'} min={10} max={95}
-                value={percent} onChange={e => update({ contextCompactRatio: Number(e.target.value) / 100 })} />
-              <output>{percent}%</output>
-            </label>}
-            {windowMode === 'auto' && <p>
-              无法识别且没有模型预设时使用 {settings.contextChars.toLocaleString('en-US')} 字符。
-              <button className="budget-edit" type="button" aria-expanded={adjustFallback}
-                onClick={() => setAdjustFallback(!adjustFallback)}>{adjustFallback ? '收起' : '调整备用预算'}</button>
-            </p>}
-            {(windowMode === 'chars' || (windowMode === 'auto' && adjustFallback)) && <label>本地字符预算
-              <input type="number" required min={1000} max={2_000_000} value={settings.contextChars || ''}
-                onChange={e => update({ contextChars: Number(e.target.value) })} />
-            </label>}
-            {(settings.reasoningEffort !== 'auto' || !!tokens) && <p>请按模型支持的档位和窗口选择。{tokens ?
-              '预计用到 ' + Math.floor(tokens * settings.contextCompactRatio).toLocaleString('en-US') + ' tokens 时自动压缩。' : ''}</p>}
           </>}
-        </div>
+        </div>}
         <div className="form-section">
+          {contextOnly && <p>按项目保存，从下一轮对话生效。</p>}
+          <div className="model-controls">
+            {!demo && <label>推理强度
+              <select aria-label="推理强度" value={settings.reasoningEffort}
+                onChange={e => update({ reasoningEffort: e.target.value as Settings['reasoningEffort'] })}>
+                {Object.entries(efforts).map(([value, label]) => <option key={value} value={value}>
+                  {value === 'auto' ? '模型默认' : label + ' · ' + value}
+                </option>)}
+              </select>
+            </label>}
+            <label>最大上下文窗口
+              <select ref={windowField} aria-label="最大上下文窗口" value={windowMode} onChange={e => {
+                const value = e.target.value;
+                setCustomWindow(value === 'custom');
+                update({ contextWindowTokens: value === 'auto' ? null : value === 'chars' ? 0 :
+                  value === 'custom' ? tokens || 131_072 : Number(value) });
+              }}>
+                <option value="auto">自动识别</option>
+                {windows.map(n => <option key={n} value={n}>{windowLabel(n)} tokens</option>)}
+                <option value="custom">自定义 tokens</option>
+                <option value="chars">按字符数限制</option>
+              </select>
+            </label>
+          </div>
+          {customWindow && <label>最大上下文窗口（tokens）
+            <input type="number" min={1} max={Number.MAX_SAFE_INTEGER} required value={tokens || ''}
+              onChange={e => update({ contextWindowTokens: Number(e.target.value) })} />
+          </label>}
+          {windowMode !== 'chars' && !(demo && windowMode === 'auto') && <label className="compression-ratio">自动压缩阈值
+            <input type="range" aria-label="自动压缩阈值" aria-valuetext={percent + '%'} min={10} max={95}
+              value={percent} onChange={e => update({ contextCompactRatio: Number(e.target.value) / 100 })} />
+            <output>{percent}%</output>
+          </label>}
+          {windowMode === 'auto' && <p>
+            {demo ? '离线 Demo 自动模式使用 ' : '无法识别且没有模型预设时使用 '}{settings.contextChars.toLocaleString('en-US')} 字符。
+            <button className="budget-edit" type="button" aria-expanded={adjustFallback}
+              onClick={() => setAdjustFallback(!adjustFallback)}>{adjustFallback ? '收起' : '调整备用预算'}</button>
+          </p>}
+          {(windowMode === 'chars' || (windowMode === 'auto' && adjustFallback)) && <label>本地字符预算
+            <input type="number" required min={1000} max={2_000_000} value={settings.contextChars || ''}
+              onChange={e => update({ contextChars: Number(e.target.value) })} />
+          </label>}
+          {(!demo && settings.reasoningEffort !== 'auto' || !!tokens) && <p>
+            {!demo && '请按模型支持的档位和窗口选择。'}
+            {!!tokens && '预计用到 ' + Math.floor(tokens * settings.contextCompactRatio).toLocaleString('en-US') + ' tokens 时自动压缩。'}
+          </p>}
+        </div>
+        {!contextOnly && <div className="form-section">
           <label>工具权限
             <select aria-label="工具权限" value={settings.approval} onChange={e => update({ approval: e.target.value as Settings['approval'] })}>
               {Object.entries(permissions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -199,7 +206,7 @@ export function SettingsDialog({ view, close, saved }: {
             允许在本机运行 Shell 命令
           </label>
           {settings.allowShell && <p className="warning">Shell 命令、插件 Hook 和本地 MCP 将按项目权限以你的系统账号执行，可能访问项目外的文件。</p>}
-        </div>
+        </div>}
         {error && <p className="warning"><CircleAlert /> {error}</p>}
         <div className="dialog-actions">
           <button className="secondary" type="button" onClick={close}>取消</button>

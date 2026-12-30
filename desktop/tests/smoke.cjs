@@ -61,7 +61,7 @@ async function smoke() {
   await click('.welcome button.open')
   await until(() => present('textarea'), 'project and worker handshake')
   await capture('project')
-  await send('/read hello.txt')
+  await require('./live-window.cjs')({ run, present, click, until, text, send, capture, idle })
   await until(async () => (await text()).includes(proof), 'read random marker')
   await capture('read')
   win().reload()

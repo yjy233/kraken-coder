@@ -6,6 +6,7 @@ import { errorText, type Workspace } from './useWorkspace.js';
 
 export type CommandActions = {
   settings(): void;
+  context(): void;
   review(): void;
   browser(): void;
   chrome(): void;
@@ -88,6 +89,7 @@ export function useCommandInput(w: Workspace, actions: CommandActions) {
     switch (name) {
       case '/new': void w.create(); break;
       case '/model': case '/settings': actions.settings(); break;
+      case '/context': actions.context(); break;
       case '/chrome': actions.chrome(); break;
       case '/browser': actions.browser(); break;
       case '/skills': actions.extensions('skills'); break;
