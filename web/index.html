@@ -20,6 +20,7 @@
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.4-.7L4 20.5l1.2-4.4a8.6 8.6 0 1 1 15.3-4.6Z"/><path d="M8.5 11.7h.1m3.4 0h.1m3.4 0h.1"/></symbol>
     <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v3m-4 0h8"/></symbol>
     <symbol id="i-test" viewBox="0 0 24 24"><path d="M9 3h6m-5 0v6l-5.8 9.1A1.9 1.9 0 0 0 5.8 21h12.4a1.9 1.9 0 0 0 1.6-2.9L14 9V3M8.3 15h7.4"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1.5"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8m-9 4h4"/></symbol>
     <symbol id="i-stack" viewBox="0 0 24 24"><path d="m3 8 9-5 9 5-9 5-9-5Zm1 5 8 4.5 8-4.5M4 17l8 4.5 8-4.5"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 4.1-3.5 7.2-8 9-4.5-1.8-8-4.9-8-9V6l8-3Z"/><path d="m8.5 12 2.3 2.3 4.7-5"/></symbol>
     <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-4 5 4 5m10-10 4 5-4 5m-4-13-2 16"/></symbol>
@@ -33,6 +34,7 @@
     <aside class="sidebar" id="sidebar" aria-label="会话导航">
       <div class="brand"><span class="brand-mark" aria-hidden="true">k</span><strong>Kraken</strong></div>
       <button class="nav-action" id="new-session" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg> 新建任务 <kbd>⌘ K</kbd></button>
+      <button class="nav-action" id="open-archives" type="button" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg> 已归档会话</button>
       <button class="nav-action" id="open-settings" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg> 运行设置</button>
       <div class="section-label">当前项目</div>
       <div class="workspace-card"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><div><strong id="workspace-name">本地工作区</strong><span id="workspace-location">正在连接…</span></div></div>
@@ -98,6 +100,10 @@
         <aside class="inspector" id="inspector" aria-label="运行详情" hidden>
           <div class="inspector-heading"><span>运行详情</span><button type="button" class="icon-button" id="close-inspector" aria-label="关闭运行详情"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
           <div class="run-status-card"><div class="run-status-symbol" id="run-status-symbol" aria-hidden="true">◌</div><strong id="run-status">准备就绪</strong><p id="run-description">发送任务后，执行过程会显示在这里。</p><div class="run-metrics"><div><strong id="model-count">0</strong><span>模型步骤</span></div><div><strong id="tool-count">0</strong><span>工具调用</span></div></div></div>
+          <section class="inspector-section" id="usage-section" hidden>
+            <h2>上下文用量</h2><strong id="usage-total"></strong><progress id="usage-bar" max="1" value="0"></progress>
+            <p id="usage-detail"></p>
+          </section>
           <section class="inspector-section" id="agent-section" aria-labelledby="agent-heading" tabindex="-1" hidden>
             <h2 id="agent-heading">会话中的子 Agent</h2>
             <div id="agent-list"></div>
@@ -105,12 +111,28 @@
           </section>
           <section class="inspector-section" id="job-section" hidden><h2>后台命令</h2><ul class="activity-list" id="job-list"></ul></section>
           <div class="inspector-section"><h2>执行过程</h2><ol class="activity-list" id="activity-list"><li class="activity-placeholder">还没有执行记录</li></ol></div>
-          <div class="inspector-section"><h2>运行配置</h2><dl class="config-list"><div><dt>Provider</dt><dd id="config-provider">—</dd></div><div><dt>算法</dt><dd id="config-mode">—</dd></div><div><dt>权限</dt><dd id="config-approval">—</dd></div><div><dt>Shell</dt><dd id="config-shell">—</dd></div><div><dt>单次请求</dt><dd id="config-request-timeout">—</dd></div><div><dt>整轮任务</dt><dd id="config-turn-timeout">—</dd></div><div><dt>连接</dt><dd id="config-protocol">HTTP + SSE</dd></div></dl><div class="session-reference"><div><span>会话 ID</span><button id="copy-session-id" type="button" aria-label="复制当前会话 ID" title="复制会话 ID，用于 CLI --session" disabled>复制</button></div><code id="current-session-id">尚未建立会话</code></div></div>
+          <div class="inspector-section"><h2>运行配置</h2><dl class="config-list"><div><dt>Provider</dt><dd id="config-provider">—</dd></div><div><dt>算法</dt><dd id="config-mode">—</dd></div><div><dt>权限</dt><dd id="config-approval">—</dd></div><div><dt>Shell</dt><dd id="config-shell">—</dd></div><div><dt>无输出时限</dt><dd id="config-request-timeout">—</dd></div><div><dt>整轮任务</dt><dd id="config-turn-timeout">—</dd></div><div><dt>连接</dt><dd id="config-protocol">HTTP + SSE</dd></div></dl><div class="session-reference"><div><span>会话 ID</span><button id="copy-session-id" type="button" aria-label="复制当前会话 ID" title="复制会话 ID，用于 CLI --session" disabled>复制</button></div><code id="current-session-id">尚未建立会话</code></div></div>
         </aside>
       </div>
     </div>
     <button class="panel-backdrop" id="panel-backdrop" type="button" aria-label="关闭侧边面板" hidden></button>
   </div>
+  <dialog class="settings-dialog" id="archives-dialog" aria-labelledby="archives-title">
+    <div class="settings-heading"><h2 id="archives-title">已归档会话</h2><form method="dialog"><button class="icon-button" aria-label="关闭已归档会话">×</button></form></div>
+    <div id="archive-list"></div>
+    <div class="settings-error" id="archives-error" role="alert"></div>
+  </dialog>
+  <dialog class="settings-dialog" id="session-dialog" aria-labelledby="manage-title" aria-describedby="manage-description">
+    <div class="settings-heading"><h2 id="manage-title">会话操作</h2><form method="dialog"><button class="icon-button" aria-label="关闭会话操作">×</button></form></div>
+    <p class="settings-description" id="manage-description"></p>
+    <div class="settings-error" id="manage-error" role="alert"></div>
+    <div class="settings-actions">
+      <button id="remove-session" type="button">删除会话…</button>
+      <button id="archive-session" type="button">归档会话</button>
+      <button id="cancel-delete" type="button" hidden>取消</button>
+      <button id="confirm-delete" type="button" hidden>永久删除</button>
+    </div>
+  </dialog>
   <dialog class="settings-dialog" id="agent-dialog" aria-labelledby="agent-title">
     <div class="settings-heading"><h2 id="agent-title">联系子 Agent</h2><form method="dialog"><button class="icon-button" aria-label="关闭消息窗口">×</button></form></div>
     <p class="settings-description" id="agent-hint">发送消息不会唤醒空闲的子 Agent。追加任务会让它继续工作。</p>
@@ -157,11 +179,15 @@
         <option value="read-only">只读模式</option>
         <option value="workspace-write">工作区可写</option>
       </select><small id="settings-approval-help"></small></label>
-      <label class="settings-field" for="settings-request-timeout">单次模型请求（分钟）<input id="settings-request-timeout" name="requestTimeout" type="number" min="0.001" max="10" step="any" required><small>包含思考和完整流式输出，最长 10 分钟。</small></label>
+      <label class="settings-field" for="settings-request-timeout">模型连续无输出（分钟）<input id="settings-request-timeout" name="requestTimeout" type="number" min="0.001" max="10" step="any" required><small>每次收到正文、推理或工具参数增量会重新计时，最长 10 分钟。</small></label>
       <label class="settings-field" for="settings-turn-timeout">整轮任务（小时）<input id="settings-turn-timeout" name="turnTimeout" type="number" min="0.001" max="3" step="any" required><small>包含所有模型调用、工具执行和审批等待，最长 3 小时。</small></label>
+      <label class="settings-field" for="settings-effort">推理强度
+        <select id="settings-effort"><option value="auto">自动（随模型）</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">超高</option><option value="max">最高</option></select>
+        <small>可用档位取决于所选模型。选择自动时不传入推理参数。</small>
+      </label>
       <div id="settings-context" hidden>
         <label class="settings-field" for="settings-context-ratio">上下文压缩阈值（%）<input id="settings-context-ratio" type="number" min="10" max="95" step="any" value="80" required><small id="settings-context-budget"></small></label>
-        <label class="settings-field" for="settings-context-window">模型上下文窗口（token）<input id="settings-context-window" type="number" min="0" step="1" placeholder="自动探测"><small>留空自动探测。填 0 使用本地字符预算。</small></label>
+        <label class="settings-field" for="settings-context-window">最大上下文窗口（tokens）<input id="settings-context-window" list="known-windows" type="number" min="0" step="1" placeholder="自动探测"><datalist id="known-windows"><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option><option value="262144">256K</option><option value="524288">512K</option><option value="1048576">1M</option></datalist><small>留空自动探测，或输入自定义 token 数。1M 为 1,048,576。填 0 使用本地字符预算。</small></label>
       </div>
       <p class="settings-error" id="settings-error" role="alert" hidden></p>
       <div class="settings-actions"><button class="primary-button" id="save-settings" type="submit">保存设置</button></div>

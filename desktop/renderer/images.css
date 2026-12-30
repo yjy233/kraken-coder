@@ -1,0 +1,27 @@
+.chat-image {
+  display: block; width: fit-content; max-width: 100%; margin: 12px 0; font-size: 13px; line-height: 1.5;
+  color: var(--text); white-space: normal; border: 1px solid var(--line); background: white;
+  border-radius: 14px; overflow: hidden; box-shadow: 0 1px 3px #1d2d4608;
+}
+.user-message .chat-image { margin-block: 4px; }
+.image-invalid { color: var(--muted); font-size: 13px; }
+.image-request, .image-heading, .image-loading { display: flex; gap: 9px; align-items: center; padding: 11px 13px; }
+.image-loading { color: var(--muted); min-height: 48px; }
+.image-request > svg { color: var(--muted); }
+.image-request button { flex: none; padding: 5px 10px; min-height: 28px; }
+.image-info { display: grid; margin-right: 6px; gap: 1px; }
+.image-info > span { font-size: 12px; color: var(--muted); }
+.chat-image .image-preview { padding: 0; display: block; max-width: 100%; border-radius: 13px; cursor: zoom-in; }
+.chat-image .image-preview:focus-visible { outline-offset: -3px; }
+.image-preview img { display: block; max-width: 100%; max-height: min(430px, 54vh); height: auto; width: auto; margin: auto; object-fit: contain; }
+.image-heading { border-top: 1px solid var(--line); padding: 9px 12px; background: #fafbfd; }
+.image-heading strong { font-size: 13px; font-weight: 540; }
+.image-heading svg.lucide { color: var(--muted); width: 15px; height: 15px; }
+.image-heading small { font: 11px var(--mono); color: var(--muted); }
+dialog.image-dialog { width: fit-content; max-width: calc(100vw - 56px); max-height: calc(100vh - 56px); overflow: hidden; }
+dialog.image-dialog::backdrop { background: #1016209e; }
+.image-dialog .image-heading { border: 0; border-bottom: 1px solid var(--line); padding: 9px 11px 9px 17px; }
+.image-zoom { max-height: calc(100vh - 110px); overflow: auto; min-width: min(340px, 75vw); }
+.image-zoom img { display: block; margin: auto; max-width: 100%; max-height: calc(100vh - 110px); cursor: zoom-in; }
+.image-zoom.actual img { max-width: none; max-height: none; cursor: zoom-out; }
+body:has(.image-dialog[open]) .browser-slot { display: none; }

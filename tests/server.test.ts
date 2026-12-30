@@ -408,7 +408,7 @@ test('agent-server: timeout settings persist only allowed fields without exposin
   const f = await fixture(t), path = join(f.root, '.env');
   await writeFile(path, '# Keep provider settings\nKRAKEN_API_KEY=fixture-secret\nKRAKEN_MODEL=example\n');
   const limits = { requestTimeoutMs: 180_000, turnTimeoutMs: 10_800_000 };
-  const fallback = { ...limits, approval: 'ask', contextCompactRatio: 0.8, contextWindowTokens: null,
+  const fallback = { ...limits, approval: 'ask', reasoningEffort: 'auto', contextCompactRatio: 0.8, contextWindowTokens: null,
     contextBudget: { source: 'fallback', thresholdChars: defaults.contextChars } };
   assert.deepEqual(await (await f.request('/settings', limits)).json(), fallback);
   const saved = await readFile(path, 'utf8');
@@ -423,11 +423,17 @@ test('agent-server: timeout settings persist only allowed fields without exposin
   assert.equal(await readFile(path, 'utf8'), saved);
   const manual = { ...limits, contextWindowTokens: 32_000, contextCompactRatio: 0.7 };
   assert.deepEqual(await (await f.request('/settings', manual)).json(), {
-    ...manual, approval: 'ask', contextBudget: { source: 'manual', windowTokens: 32_000, thresholdTokens: 22_400 },
+    ...manual, approval: 'ask', reasoningEffort: 'auto', contextBudget: { source: 'manual', windowTokens: 32_000, thresholdTokens: 22_400 },
   });
   assert.equal((await f.request('/settings', { ...manual, contextCompactRatio: 1 })).status, 400);
   assert.match(await readFile(path, 'utf8'), /KRAKEN_CONTEXT_COMPACT_RATIO=0\.7/);
   const client = new AgentClient(f.server.url);
+  const tuned = await client.updateSettings({ reasoningEffort: 'high', contextWindowTokens: 1_000_001, contextCompactRatio: 0.8 });
+  assert.deepEqual(tuned.contextBudget, { source: 'manual', windowTokens: 1_000_001, thresholdTokens: 800_000 });
+  assert.equal((await client.settings()).reasoningEffort, 'high');
+  assert.match(await readFile(path, 'utf8'), /KRAKEN_REASONING_EFFORT=high/);
+  assert.equal((await f.request('/settings', { reasoningEffort: 'ultra' })).status, 400);
+  await client.updateSettings(manual);
   const reviewed = await client.updateSettings({ approval: 'auto-review' });
   assert.equal(reviewed.approval, 'auto-review');
   assert.equal(reviewed.contextWindowTokens, 32_000);
@@ -620,3 +626,67 @@ for (const disposition of ['record', 'cancel job', 'cancel turn', 'shutdown'] as
     assert.equal(requests, 2);
   });
 }
+
+test('Web session management archives, reconnects, restores and requires explicit permanent deletion', async t => {
+  const f = await fixture(t);
+  const client = new AgentClient(f.server.url);
+  const id = await f.create(), other = await f.create();
+  await client.startTurn(id, '/ask');
+  const waiting = await until(() => client.session(id), session => !!session.questions?.length);
+  await assert.rejects(client.archiveSession(id), { status: 409, code: 'session_busy' });
+  await assert.rejects(client.deleteSession(id), { status: 409, code: 'session_busy' });
+  await client.answerQuestion(id, waiting.questions![0]!.id, null);
+  const original = await f.settled(id);
+  const stream = await fetch(f.server.url + '/api/v1/sessions/' + id + '/events', { signal: AbortSignal.timeout(5000) });
+  const ended = stream.text();
+  await client.archiveSession(id);
+  assert.match(await ended, /"type":"snapshot"/); // Other tabs must not retain an orphaned SSE connection.
+  assert.deepEqual((await client.sessions()).map(s => s.id), [other]);
+  assert.deepEqual(await client.archives(), [original.session]);
+  await assert.rejects(client.session(id), { status: 404 });
+  await client.restoreSession(id);
+  assert.deepEqual(await client.session(id), original);
+  assert.deepEqual(await client.archives(), []);
+  for (const body of [{}, { confirm: 'yes' }, { confirm: true, id: other }]) {
+    assert.equal((await f.request('/sessions/' + id + '/delete', body)).status, 400);
+  }
+  await client.archiveSession(id);
+  await client.deleteSession(id);
+  assert.deepEqual(await client.archives(), []);
+  assert.deepEqual((await client.sessions()).map(s => s.id), [other]);
+  await client.deleteSession(other);
+  assert.deepEqual(await client.sessions(), []);
+});
+
+test('Web previews only project images with validated bytes and same-origin JSON requests', async t => {
+  const f = await fixture(t);
+  const module = await fetch(f.server.url + '/images.js');
+  assert.equal(module.status, 200);
+  assert.match(module.headers.get('content-type')!, /javascript/);
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  const file = 'sample image.png';
+  await writeFile(join(f.root, file), bytes);
+  await writeFile(join(f.root, '.env'), bytes);
+  await writeFile(join(f.root, 'fake.png'), 'not-an-image');
+  for (const path of [file, join(f.root, file)]) {
+    const result = await f.request('/images', { path });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await result.json(), { data: 'data:image/png;base64,' + bytes.toString('base64') });
+  }
+  assert.equal((await f.request('/images', { path: file }, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await f.request('/images', { path: file, outsideApproved: true })).status, 400);
+  assert.equal((await f.request('/images', { path: 42 })).status, 400);
+  assert.equal((await f.request('/images', { path: join(tmpdir(), 'not-in-workspace.png') })).status, 403);
+  for (const path of ['../outside.jpg', '.env', 'fake.png', 'https://other.example/logo.jpg']) {
+    const result = await f.request('/images', { path });
+    assert.equal(result.status, 404);
+    assert.ok(!(await result.text()).includes(f.root));
+  }
+  const id = await f.create();
+  await f.start(id, '/image ' + file);
+  const snapshot = await f.settled(id);
+  assert.equal(snapshot.turn?.status, 'completed');
+  assert.match(JSON.stringify(snapshot.events), /show_image/);
+  assert.doesNotMatch(JSON.stringify(snapshot.events), /data:image/);
+});

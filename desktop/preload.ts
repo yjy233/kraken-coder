@@ -8,6 +8,8 @@ async function invoke(method: string, ...args: unknown[]) {
   return reply.value
 }
 const api: DesktopBridge = {
+  localImage: (target, path, confirmOutside) => invoke('localImage', target, path, confirmOutside),
+  chrome: (target, control) => invoke('chrome', target, control),
   browser: (target, control) => invoke('browser', target, control),
   bootstrap: () => invoke('bootstrap'),
   chooseProject: () => invoke('chooseProject'),

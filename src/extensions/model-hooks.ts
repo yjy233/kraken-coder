@@ -7,7 +7,7 @@ type LifecycleHooks = Pick<HookRunner, 'handles' | 'run'>;
 function failureDescription(error: unknown): string {
   if (error instanceof Error) {
     if (/^Provider HTTP [1-5]\d\d$/.test(error.message)) return error.message;
-    if (error.name === 'TimeoutError' || error.message.startsWith('模型单次请求超时（')) return 'Provider request timed out';
+    if (error.name === 'TimeoutError' || /^模型连续 [\d.]+ 秒没有新输出/.test(error.message)) return 'Provider request timed out';
   }
   return 'Provider request failed';
 }

@@ -16,6 +16,7 @@ import { createHookRunner, type HookRunner } from '../extensions/hooks.js';
 import { prepareSkillMessage, withSkillContext } from '../extensions/mentions.js';
 import { registerPluginMcp } from '../extensions/mcp.js';
 import { withModelHooks, withCompactHooks } from '../extensions/model-hooks.js';
+import { measuredTarget, trackContext } from '../context/usage.js';
 import { contextSize, fitModelContext, resolveContextBudget } from '../context/budget.js';
 import { createReviewer } from '../permissions/reviewer.js';
 import { SessionStore, type RecordLine } from '../session/store.js';
@@ -81,7 +82,7 @@ function jobObservation(result: JobResult, task: string[], inTurn: boolean): Mes
 export function createProvider(config: Config, emit: Emit, apiKey: string | null = apiKeyForConfig(config) ?? null): Provider {
   if (config.provider === 'demo') return new DemoProvider();
   if (config.provider === 'responses' && !apiKey) throw new Error('Set OPENAI_API_KEY for Responses');
-  const http = { model: config.model, baseUrl: config.baseUrl, apiKey: apiKey ?? undefined, timeoutMs: config.requestTimeoutMs };
+  const http = { model: config.model, baseUrl: config.baseUrl, apiKey: apiKey ?? undefined, timeoutMs: config.requestTimeoutMs, reasoningEffort: config.reasoningEffort };
   return config.provider === 'responses' ? new ResponsesProvider(http, emit) : new CompatibleProvider(http, algorithms(config.mode).decodeChat, emit);
 }
 export async function runTurn(options: AgentOptions, input: string | JobResult, signal: AbortSignal = new AbortController().signal): Promise<{ answer: string; session: string; journal: string }> {
@@ -140,6 +141,8 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     if (child) system.content += '\nYou are a ' + child.agent.role + '. Work only on your assigned task. ' +
       'Report concise findings and evidence to your parent. Your final answer is delivered automatically.\n[Kraken subagent ' + child.agent.path + ']';
     const raw = store.messages(provider.name), restored = alg.replay(raw);
+    let lastUsage = store.records.findLast(row => row.event.type === 'context.usage')?.event;
+    const observeUsage: Emit = event => { lastUsage = event; emit(event); };
     const turnId = options.turnId ?? randomUUID();
     const originatingTask = typeof input === 'string' ? [] : originatingUserMessages(store.records, input.origin_turn_id);
     const userMessages = typeof input === 'string' ? [input] : [...originatingTask];
@@ -167,7 +170,7 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
       if ((message.role === 'user' || message.role === 'tool') && message.jobResult) options.acknowledgeJob?.(message.jobResult);
     };
     for (const repair of restored.slice(raw.length)) checkpoint(repair);
-    emit({ type: 'turn.started', session: options.session, turnId, ...(typeof input === 'string' ? {} : { trigger: 'job', originTurnId: input.origin_turn_id }), provider: provider.name, model: config.model, mode: config.mode, approval: config.approval, shellEnabled: options.allowShell === true });
+    emit({ type: 'turn.started', session: options.session, turnId, ...(typeof input === 'string' ? {} : { trigger: 'job', originTurnId: input.origin_turn_id }), provider: provider.name, model: config.model, mode: config.mode, maxSteps: config.maxSteps, approval: config.approval, shellEnabled: options.allowShell === true });
     emit({ type: 'instructions.snapshot', content: system.content });
     let user: Message | undefined;
     const hasHookSources = !!config.hookFiles?.length || catalog.plugins.some(p => p.hooks.length !== 0);
@@ -183,6 +186,7 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     }
     const budget = await resolveContextBudget(config, options.provider === undefined, apiKey);
     active.throwIfAborted();
+    if (!child) emit({ type: 'context.budget', budget });
     const reviewer = config.approval === 'auto-review' && config.provider !== 'demo'
       ? createReviewer(() => createProvider(config, () => {}, apiKey), workspace.root, userMessages, budget)
       : undefined;
@@ -238,9 +242,13 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     }
     const schemas = registry.schemas();
     const schemaSize = contextSize(schemas, budget);
+    // A measured high-water mark can trigger compaction before the local estimate
+    // would. Keep that smaller prefix for the rest of this turn, even if the next
+    // API response is below the threshold. Never rewrite the loop's full history.
+    let measuredPrefix: { length: number; messages: Message[] } | undefined;
     let stopHookActive = false;
     const answer = await alg.runLoop([system, ...restored, user], {
-      provider: withModelHooks(provider, turnHooks), tools: schemas, maxSteps: config.maxSteps, signal: active, emit, checkpoint,
+      provider: withModelHooks(trackContext(provider, budget, child ? undefined : observeUsage), turnHooks), tools: schemas, maxSteps: config.maxSteps, signal: active, emit, checkpoint,
       takeSteering: child ? undefined : () => {
         tree.steeringConsumed();
         return options.takeSteering?.() ?? [];
@@ -273,8 +281,10 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
         }
         return message;
       },
-      async context(messages) {
+      async context(history) {
         if (child) tree.claimModelStep();
+        const messages = measuredPrefix
+          ? [...measuredPrefix.messages, ...history.slice(measuredPrefix.length)] : history;
         const withHooks = messages.map(message => {
           if (!message.hookContext) return message;
           const { hookContext, ...rest } = message;
@@ -282,10 +292,16 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
         });
         const expanded = withSkillContext(withHooks, budget, schemaSize);
         const limit = budget.source === 'fallback' ? budget.thresholdChars : budget.thresholdTokens;
+        const target = measuredTarget(budget, lastUsage, provider.name);
         const { context, compacted } = await withCompactHooks(turnHooks,
-          () => contextSize(expanded, budget) + schemaSize > limit,
-          () => fitModelContext(expanded, budget, schemaSize, alg.fitContext), active);
-        if (context.length !== messages.length || compacted) {
+          () => contextSize(expanded, budget) + schemaSize > Math.min(limit, target ?? limit),
+          () => fitModelContext(expanded, budget, schemaSize, alg.fitContext, messages, target), active);
+        if (context !== expanded || compacted) {
+          if (target !== undefined) {
+            // Expand skills and hooks afresh on each request, exactly once.
+            const originals = new Map(expanded.map((m, i) => [m, messages[i]!]));
+            measuredPrefix = { length: history.length, messages: context.map(m => originals.get(m) ?? m) };
+          }
           emit({ type: 'context.trimmed', beforeMessages: messages.length, afterMessages: context.length, toolResults: compacted });
         }
         return context;

@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { localImage } from '../tools/images.js';
 import { errorText } from '../core/validation.js';
 import { AgentServiceError, createAgentService, type AgentServiceOptions } from './agent-service.js';
 import type { ApiError, ServerFrame } from './protocol.js';
@@ -46,7 +47,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
   const port = options.port ?? 4317;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('port must be between 0 and 65535');
   const service = await createAgentService(options);
-  const streams = new Set<ServerResponse>();
+  const streams = new Map<ServerResponse, string>();
   let stopping = false, origin = '';
   const webRoot = options.webRoot ?? fileURLToPath(new URL('../../web/', import.meta.url));
   const assets: Record<string, [string, string]> = {
@@ -57,6 +58,8 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     '/styles.css': [join(webRoot, 'styles.css'), 'text/css; charset=utf-8'],
     '/conversation.css': [join(webRoot, 'conversation.css'), 'text/css; charset=utf-8'],
     '/kraken-avatar.jpg': [join(webRoot, 'kraken-avatar.jpg'), 'image/jpeg'],
+    '/images.js': [fileURLToPath(new URL('../client/images.js', import.meta.url)), 'text/javascript; charset=utf-8'],
+    '/canvas.js': [fileURLToPath(new URL('../client/canvas.js', import.meta.url)), 'text/javascript; charset=utf-8'],
     '/client.js': [fileURLToPath(new URL('../client/client.js', import.meta.url)), 'text/javascript; charset=utf-8'],
   };
   const frame = (res: ServerResponse, value: ServerFrame): void => {
@@ -69,7 +72,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     void (async () => {
       const actualPort = new URL(origin).port;
       const suffix = actualPort ? `:${actualPort}` : '';
@@ -93,6 +96,15 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
       const site = req.headers['sec-fetch-site'];
       if (site !== undefined && site !== 'same-origin' && site !== 'none') fail(403, 'origin_denied', 'Cross-origin requests are not allowed');
       if (stopping) fail(503, 'stopping', 'Server is shutting down');
+      if (req.method === 'POST' && path === '/api/v1/images') {
+        const input = await body(req); fields(input, ['path']);
+        if (typeof input.path !== 'string' || !input.path || input.path.length > 4096) return fail(400, 'invalid_image_path', '图片路径无效');
+        // Never fetch URLs or follow server-side paths outside the current project.
+        const preview = await localImage((await service.info()).workspace, input.path)
+          .catch(() => fail(404, 'image_unavailable', '请检查项目内图片的路径和格式，文件不能超过 10 MB。'));
+        if (!preview.data) return fail(403, 'image_outside_workspace', 'Web 仅支持预览当前项目中的图片。');
+        json(res, 200, preview); return;
+      }
       if (req.method === 'GET' && path === '/api/v1/info') { json(res, 200, await service.info()); return; }
       if (req.method === 'GET' && path === '/api/v1/extensions') { json(res, 200, await service.extensions()); return; }
       if (path === '/api/v1/model-selection' && req.method === 'GET') {
@@ -108,6 +120,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
         if (req.method === 'GET') { json(res, 200, await service.settings()); return; }
         if (req.method === 'POST') { json(res, 200, await service.updateSettings(await body(req))); return; }
       }
+      if (req.method === 'GET' && path === '/api/v1/archives') { json(res, 200, { sessions: await service.archives() }); return; }
       if (path === '/api/v1/sessions') {
         if (req.method === 'GET') { json(res, 200, { sessions: await service.sessions() }); return; }
         if (req.method === 'POST') {
@@ -126,10 +139,24 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
           }
           frame(res, value);
         });
-        streams.add(res);
+        streams.set(res, id);
         const heartbeat = setInterval(() => { if (res.destroyed || res.writableEnded) return; if (res.writableLength > 1_000_000) res.destroy(); else res.write(': heartbeat\n\n'); }, 15_000);
         heartbeat.unref();
         res.on('close', () => { clearInterval(heartbeat); streams.delete(res); unsubscribe(); });
+        return;
+      }
+      if (req.method === 'POST' && (tail === 'archive' || tail === 'restore' || tail === 'delete')) {
+        const input = await body(req);
+        fields(input, tail === 'delete' ? ['confirm'] : []);
+        if (tail === 'delete') {
+          if (input.confirm !== true) return fail(400, 'confirmation_required', '请确认永久删除此会话');
+          await service.deleteSession(id);
+        } else if (tail === 'archive') await service.archiveSession(id);
+        else await service.restoreSession(id);
+        json(res, 200, { ok: true });
+        // The service drops subscriptions on mutation. End their SSE streams too
+        // so other tabs reconnect and notice that this session has disappeared.
+        for (const [stream, sessionId] of streams) if (sessionId === id) stream.end();
         return;
       }
       if (req.method === 'POST' && tail === 'turns') {
@@ -195,7 +222,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     return closing ??= (async () => {
       stopping = true;
       await service.close();
-      for (const res of streams) res.end();
+      for (const res of streams.keys()) res.end();
       await new Promise<void>((resolveClosed, reject) => { server.close(error => error ? reject(error) : resolveClosed()); server.closeAllConnections(); });
     })();
   } };

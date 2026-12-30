@@ -11,6 +11,8 @@ import type { Event, Message, Provider } from '../core/types.js';
 import { Workspace } from '../tools/workspace.js';
 import { ShellJobs, type JobResult } from '../tools/jobs.js';
 import { describeExtensions, extensionInventory } from '../extensions/inventory.js';
+import { imageTool } from '../tools/images.js';
+import { canvasTool } from '../tools/canvas.js';
 import { parseAnswers, type AskUser, type QuestionAnswer } from '../tools/questions.js';
 import type { ApprovalDecision, Approve } from '../tools/registry.js';
 import { changeSession, listSessions, readSession, SessionStore, sessionId, sessionProvidersMatch, type RecordLine } from '../session/store.js';
@@ -172,7 +174,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
   const runtimeSettings = async (): Promise<ServerSettings> => {
     // Snapshot before awaiting discovery so the reported threshold matches the ratio.
     const current = { ...config };
-    return { approval: current.approval, requestTimeoutMs: current.requestTimeoutMs, turnTimeoutMs: current.turnTimeoutMs,
+    return { approval: current.approval, reasoningEffort: current.reasoningEffort ?? 'auto', requestTimeoutMs: current.requestTimeoutMs, turnTimeoutMs: current.turnTimeoutMs,
       contextWindowTokens: current.contextWindowTokens, contextCompactRatio: current.contextCompactRatio,
       contextBudget: await resolveContextBudget(current, providerOverride === undefined, credential) };
   };
@@ -296,7 +298,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
       try {
         await runTurn({
           config: { ...config }, workspace, home, session: id, turnId: state.turn.id,
-          apiKey: credential, disableCommandRules: options.isolated, hostTools: options.hostTools, hostCatalog: options.hostCatalog,
+          apiKey: credential, disableCommandRules: options.isolated, hostTools: session => [canvasTool, imageTool, ...(options.hostTools?.(session) ?? [])], hostCatalog: options.hostCatalog,
           allowShell: options.allowShell, provider: providerOverride, emit, approve: requestApproval(id, state), takeSteering,
           askUser: requestQuestions(id, state),
           onRuntime: runtime => { state.runtime = runtime; },
@@ -401,7 +403,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     async settings() { ensureOpen(); return runtimeSettings(); },
     async updateSettings(input) {
       requireSettingsAccess();
-      fields(input, ['approval', 'requestTimeoutMs', 'turnTimeoutMs', 'contextWindowTokens', 'contextCompactRatio']);
+      fields(input, ['approval', 'reasoningEffort', 'requestTimeoutMs', 'turnTimeoutMs', 'contextWindowTokens', 'contextCompactRatio']);
       if (!Object.keys(input).length) fail(400, 'invalid_settings', '请提供要修改的设置。');
       if (('requestTimeoutMs' in input || 'turnTimeoutMs' in input)
         && (typeof input.requestTimeoutMs !== 'number' || typeof input.turnTimeoutMs !== 'number')) fail(400, 'invalid_settings', '请提供两个时限数值（毫秒）。');
@@ -417,6 +419,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
         changes.requestTimeoutMs = next.requestTimeoutMs;
         changes.turnTimeoutMs = next.turnTimeoutMs;
       }
+      if (input.reasoningEffort !== undefined) changes.reasoningEffort = next.reasoningEffort;
       if (input.approval !== undefined) changes.approval = next.approval;
       if (input.contextWindowTokens !== undefined) changes.contextWindowTokens = next.contextWindowTokens;
       if (input.contextCompactRatio !== undefined) changes.contextCompactRatio = next.contextCompactRatio;

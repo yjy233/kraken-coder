@@ -1,5 +1,5 @@
 export { runTurn, createProvider, type AgentOptions } from './core/agent.js';
-export { defaults, loadConfig, validateConfig, type Config } from './config.js';
+export { defaults, loadConfig, validateConfig, type Config, type ReasoningEffort } from './config.js';
 export type * from './core/types.js';
 export { algorithms } from './learning/index.js';
 export { ToolRegistry, type Tool, type Approve, type ApprovalRequest, type ApprovalDecision } from './tools/registry.js';

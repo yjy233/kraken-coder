@@ -4,6 +4,8 @@ Web 页面和 CLI 可以连接同一个本机 `agent-server`。服务端持有�
 
 这版提供项目自己的 **HTTP + SSE v1 协议**，不兼容 Codex 上游 app-server 协议。[独立桌面端](13-desktop-architecture.md)通过私有 IPC 接入项目进程，与 HTTP 服务复用同一个 `AgentService` 实现。各进程分别持有活动任务。VS Code 扩展尚未实现。
 
+会话菜单可以归档、恢复或确认永久删除。运行中的会话需要先停止。详情栏按最近一次模型请求展示[上下文用量](05-sessions-and-context.md#怎样读用量)。会话支持静态 Canvas 和图片预览，Web 仅读取当前项目内的本地图片。外部 HTTPS 图片需要用户点击加载，图片服务须允许匿名跨域访问。
+
 ## 运行
 
 在项目根目录启动：
@@ -15,7 +17,7 @@ npm run serve -- --mode learner --allow-shell
 
 服务从启动目录的 `.env` 读取模型配置和 API Key，默认审批策略为 `ask`。在本机浏览器打开 <http://127.0.0.1:4317/>，页面会自动连接。指定其他端口时，打开终端打印的地址。页面支持新建/切换会话、聊天、工具调用与结果、审批、取消和断线重连。省略 `--allow-shell` 时，文件读取和审批后的补丁仍可使用，shell 不可执行。
 
-点击输入框下方的权限名称，或打开右上角「运行设置」，可以选择工具审批模式。这里也可以调整单次请求和整轮时限、上下文压缩比例及模型窗口。设置保存到 `.env`，从下一轮任务生效。其他客户端打开设置时会重新读取最新值。手动配置见 [模型配置](06-providers.md)。
+点击输入框下方的权限名称，或打开右上角「运行设置」，可以选择工具审批模式。这里也可以调整模型连续无输出时限、整轮时限、推理强度、压缩比例及最大 token 窗口。设置保存到 `.env`，从下一轮任务生效。其他客户端打开设置时会重新读取最新值。手动配置见 [模型配置](06-providers.md)。
 
 离线观察同一套客户端和协议：
 
@@ -108,9 +110,13 @@ flowchart LR
 | `POST /model-selection/catalog` | `{ provider, apiKey }` | 用新输入的 Key 试读模型目录 |
 | `POST /model-selection` | `{ provider, model, apiKey? }` | 保存平台、模型和可选的新 Key，下一回合使用所选模型 |
 | `GET /extensions` | — | 技能与插件清单、已解析的 Hook 及其来源、受支持的本地 MCP 服务名和加载诊断。查询不会执行 Hook 或启动 MCP 进程 |
-| `GET /settings` | — | 审批模式、两个时限（毫秒）、窗口配置、压缩比例和生效预算 |
-| `POST /settings` | 可单独提交 `approval`，也可提交两个时限字段、`contextWindowTokens` 和 `contextCompactRatio` | 保存到环境文件，从下一轮生效 |
+| `GET /settings` | — | 审批模式、推理强度、两个时限（毫秒）、窗口配置、压缩比例和生效预算 |
+| `POST /settings` | 可单独提交 `approval` 或 `reasoningEffort`，也可提交两个时限字段、`contextWindowTokens` 和 `contextCompactRatio` | 保存到环境文件，从下一轮生效 |
 | `GET /sessions` | — | `{ sessions }`，当前工作区与 Provider 匹配的会话 |
+| `GET /archives` | — | 已归档会话列表 |
+| `POST /sessions/:id/archive` 或 `/restore` | `{}` | 归档或恢复会话 |
+| `POST /sessions/:id/delete` | `{"confirm":true}` | 永久删除会话记录，保留项目文件 |
+| `POST /images` | `{"path":"logo.png"}` | 读取工作区内不超过 10 MB 的普通图片并返回预览数据 |
 | `POST /sessions` | `{}` | `{ session }`，创建并持久化一个空会话 |
 | `GET /sessions/:id` | — | `SessionSnapshot`：会话、可见事件、回合状态、待审批项、待回答的问题、待发消息与后台命令列表 `jobs` |
 | `GET /sessions/:id/events` | — | SSE：先发送完整快照，随后发送事件与状态变化 |

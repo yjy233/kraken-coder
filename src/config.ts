@@ -6,7 +6,10 @@ import type { Mode, Policy } from './core/types.js';
 import { object } from './core/validation.js';
 import { isModelProvider, isValidProfileKey, modelConfig, modelProfiles, OPENROUTER_DEFAULT_MODEL, profileForBaseUrl, rememberedModel, validateModelId, type ModelProvider } from './providers/profiles.js';
 import { apiUrl } from './providers/http.js';
+export const reasoningEfforts = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ReasoningEffort = typeof reasoningEfforts[number];
 export interface Config {
+  reasoningEffort?: ReasoningEffort;
   provider: 'demo' | 'responses' | 'compatible'; mode: Mode; approval: Policy;
   modelProvider?: ModelProvider;
   model: string; baseUrl: string; maxSteps: number; contextChars: number;
@@ -20,11 +23,12 @@ export interface Config {
   hookFiles?: string[];
 }
 export type TimeoutSettings = Pick<Config, 'requestTimeoutMs' | 'turnTimeoutMs'>;
-export type RuntimeSettings = TimeoutSettings & Pick<Config, 'approval' | 'contextWindowTokens' | 'contextCompactRatio'>;
+export type RuntimeSettings = TimeoutSettings & Pick<Config, 'reasoningEffort' | 'approval' | 'contextWindowTokens' | 'contextCompactRatio'>;
+export const MAX_STEPS = 2_000;
 export const defaults: Config = {
   provider: 'demo', modelProvider: undefined, mode: 'reference', approval: 'ask', model: '', baseUrl: '',
-  maxSteps: 16, contextChars: 120_000, contextWindowTokens: null, contextCompactRatio: 0.8,
-  requestTimeoutMs: 180_000, turnTimeoutMs: 10_800_000,
+  maxSteps: MAX_STEPS, contextChars: 120_000, contextWindowTokens: null, contextCompactRatio: 0.8,
+  reasoningEffort: 'auto', requestTimeoutMs: 600_000, turnTimeoutMs: 10_800_000,
   plugins: [], skillRoots: [], hookFiles: [],
 };
 export function loadEnv(path: string): void {
@@ -43,9 +47,10 @@ export function validateConfig(config: Config): Config {
     }
     config[key] = [...new Set(paths.map(path => resolve(path)))];
   }
+  if (config.reasoningEffort !== undefined && !reasoningEfforts.includes(config.reasoningEffort)) throw new Error('Invalid reasoningEffort');
   const choices: Record<string, string[]> = { provider: ['demo', 'responses', 'compatible'], mode: ['reference', 'learner'], approval: ['read-only', 'ask', 'auto-review', 'workspace-write', 'full-auto'] };
   for (const [key, values] of Object.entries(choices)) if (!values.includes(config[key as keyof Config] as string)) throw new Error(`Invalid ${key}`);
-  for (const [key, min, max] of [['maxSteps', 1, 100], ['contextChars', 1000, 2_000_000], ['requestTimeoutMs', 1, 600_000], ['turnTimeoutMs', 1, 10_800_000]] as const) {
+  for (const [key, min, max] of [['maxSteps', 1, MAX_STEPS], ['contextChars', 1000, 2_000_000], ['requestTimeoutMs', 1, 600_000], ['turnTimeoutMs', 1, 10_800_000]] as const) {
     const n = config[key]; if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`${key} must be an integer between ${min} and ${max}`);
   }
   const window = config.contextWindowTokens ?? null;
@@ -75,6 +80,7 @@ export function loadConfig(home: string, overrides: Partial<Config>): Config {
   for (const key of Object.keys(saved)) if (!Object.hasOwn(defaults, key)) throw new Error(`Unknown config field: ${key}`);
   const env: Partial<Config> = {};
   if (process.env.KRAKEN_PROVIDER) env.provider = process.env.KRAKEN_PROVIDER as Config['provider'];
+  if (process.env.KRAKEN_REASONING_EFFORT !== undefined) env.reasoningEffort = process.env.KRAKEN_REASONING_EFFORT as ReasoningEffort;
   if (process.env.KRAKEN_APPROVAL !== undefined) env.approval = process.env.KRAKEN_APPROVAL as Policy;
   if (process.env.KRAKEN_MODEL) env.model = process.env.KRAKEN_MODEL;
   if (process.env.KRAKEN_BASE_URL) env.baseUrl = process.env.KRAKEN_BASE_URL;
@@ -104,6 +110,7 @@ export function saveRuntimeEnv(path: string, settings: Partial<RuntimeSettings>)
   const entries: [string, string][] = [];
   if (settings.requestTimeoutMs !== undefined) entries.push(['KRAKEN_REQUEST_TIMEOUT_MS', String(settings.requestTimeoutMs)]);
   if (settings.turnTimeoutMs !== undefined) entries.push(['KRAKEN_TURN_TIMEOUT_MS', String(settings.turnTimeoutMs)]);
+  if (settings.reasoningEffort !== undefined) entries.push(['KRAKEN_REASONING_EFFORT', settings.reasoningEffort]);
   if (settings.approval !== undefined) entries.push(['KRAKEN_APPROVAL', settings.approval]);
   if (settings.contextWindowTokens !== undefined) entries.push(['KRAKEN_CONTEXT_WINDOW_TOKENS', String(settings.contextWindowTokens ?? 'auto')]);
   if (settings.contextCompactRatio !== undefined) entries.push(['KRAKEN_CONTEXT_COMPACT_RATIO', String(settings.contextCompactRatio)]);

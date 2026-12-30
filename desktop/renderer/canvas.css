@@ -1,0 +1,44 @@
+.canvas-card {
+  border: 1px solid #dfe3ea; background: white; margin-block: 11px 14px; border-radius: 15px;
+  box-shadow: 0 2px 6px #22355707, 0 1px 2px #22355704; overflow: hidden;
+  font-size: 14px; line-height: 1.55; container-type: inline-size;
+}
+.canvas-bar {
+  display: flex; align-items: center; gap: 4px; min-width: 0; padding: 9px 11px 9px 15px;
+  background: #f8f9fb; border-bottom: 1px solid var(--line); user-select: none;
+}
+.canvas-mark { display: inline-flex; color: var(--blue); margin-right: 5px; }
+.canvas-bar strong { min-width: 0; font-size: 13.5px; font-weight: 570; }
+.canvas-format { margin-left: 5px; color: var(--muted); font: 11px var(--mono); max-width: 110px; }
+.canvas-bar .icon { width: 28px; height: 28px; }
+.canvas-bar .icon svg { width: 15px; height: 15px; }
+.canvas-ok { color: var(--green); }
+.canvas-mode { display: flex; padding: 2px; border-radius: 8px; background: #eaeef3; margin-right: 6px; }
+.canvas-mode button { color: var(--muted); padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+.canvas-mode button[aria-pressed=true] { color: var(--ink); background: #fff; box-shadow: 0 1px 3px #17243b1c; }
+.canvas-content { max-height: min(50vh, 480px); overflow: auto; user-select: text; }
+.canvas-content img { display: block; width: 100%; height: auto; pointer-events: none; }
+.canvas-content pre.canvas-source {
+  padding: 18px 20px; margin: 0; border-radius: 0; background: #fcfcfd; color: #303643;
+  white-space: pre; max-width: none; width: max-content; min-width: 100%;
+}
+.canvas-document.answer { padding: 19px 23px; margin: 0; }
+.canvas-document.answer p { font-size: 14px; color: var(--text); }
+.canvas-card .canvas-error { color: var(--amber); font-size: 12px; padding: 9px 15px; margin: 0; }
+dialog.canvas-dialog {
+  width: min(1380px, calc(100vw - 64px)); max-height: calc(100vh - 64px); overflow: hidden;
+  container-type: inline-size;
+}
+dialog.canvas-dialog[open] { display: flex; flex-direction: column; }
+.canvas-dialog .canvas-bar { flex: none; padding: 12px 16px; }
+.canvas-dialog .canvas-content { max-height: none; min-height: 0; }
+.canvas-dialog .canvas-document { max-width: 850px; margin: 0 auto; padding: 32px; }
+.canvas-dialog .canvas-source { font-size: 14px; padding: 26px; }
+/* The native side browser sits above the renderer. Hide its slot while the dialog is open. */
+body:has(.canvas-dialog[open]) .browser-slot { display: none; }
+@container (max-width: 410px) {
+  .canvas-bar { padding: 7px; gap: 2px; }
+  .canvas-mark, .canvas-format { display: none; }
+  .canvas-mode { margin-right: 0; }
+  .canvas-mode button { padding-inline: 6px; }
+}

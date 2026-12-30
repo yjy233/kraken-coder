@@ -1,6 +1,6 @@
 # 学习进度与接续说明
 
-最后更新：2026-12-30（Asia/Shanghai）。
+最后更新：2026-12-31（Asia/Shanghai）。
 
 本文用于跨会话接续教学；通用课程与验收命令见 [03 学习路线](03-learning-path.md)。这里的阅读进度不等于用户独立实现或验收通过。
 
@@ -144,6 +144,10 @@ Kimi 增加 `generation`：成功改名后推进版本；只复用同版本请�
 官方功能参考：[App Server](https://learn.chatgpt.com/docs/app-server)、[Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)、[Compaction](https://developers.openai.com/api/docs/guides/compaction)。上游源码入口见 [02 Codex 源码导读](02-codex-reference.md)，另可读 `core/src/tools/parallel.rs`、`core/src/agent/`、`core/src/unified_exec/`、`app-server/`、`sandboxing/` 和 `execpolicy/`（均相对上游 `codex-rs/`）。本次仅复核代码、官方定义并更新路线，未修改运行代码、发起模型任务或重算基准。
 
 ## 当前断点与下一次入口
+
+2026-12-31，助手对照 Codex 的估算、用量展示与压缩后历史重建，接入[自定义窗口和本地压缩](05-sessions-and-context.md#l4-的预算)。离线回放真实失败轨迹，按原工具定义从 120,591 字符降到 118,915，保留调用配对和日志原文。该输入估算约 30,629 tokens，没有重新执行用户任务。隔离项目中另用 OpenRouter 的 DeepSeek V4.1 Flash 1214 在 high 档实际调用 Canvas，探测窗口为 1,048,576 tokens，最后一次请求接口返回 3,476 输入和 3 输出。下一步可比较估算和实测的差距，以及压缩后模型能否继续解题。
+
+助手用本地模拟模型与真实 Chromium、Chrome 验证了内置浏览器完全权限和外部独立窗口审批，另用离线 Demo 验证会话管理、Canvas、图片及重载。定位到旧安装包在主 Agent 第 16 步停止。重新打包后，助手用独立项目和模拟接口实测签名应用连续执行 20 次工具调用，第 21 步正常结束，界面显示 21 / 2,000。两种循环各有一项脚本测试验证第 2,000 步可以返回最终答案，10 分钟空闲时限使用模拟时钟验证。这些结果只覆盖对应的运行机制，未做长时在线求解或用户独立验收。
 
 2026-12-30，助手将 [`ask_user_question`](10-agent-server.md#向用户提问) 接入共享运行时。用隔离项目实测 OpenRouter 上的 `deepseek/deepseek-v4.1-flash-1214` 发起一次自由文本提问，测试程序提交随机标识后，模型在同一回合原样返回。服务测试覆盖重新订阅、重复提交、跨会话误答、跳过和取消。可从 Demo 的 `/ask` 跟踪待答状态如何变成工具结果，再对照审批权限边界。
 

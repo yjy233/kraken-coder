@@ -46,7 +46,8 @@ export interface ToolItem {
   result?: string;
   status: 'pending' | 'running' | 'success' | 'error' | 'unknown';
 }
-export type Item = ToolItem | AgentRun | { kind: 'user' | 'assistant' | 'reasoning' | 'notice' | 'error' | 'receipt'; text: string };
+type CompactItem = { kind: 'compact'; count: number; text: string };
+export type Item = ToolItem | AgentRun | CompactItem | { kind: 'user' | 'assistant' | 'reasoning' | 'notice' | 'error' | 'receipt'; text: string };
 export interface Timeline {
   items: Item[];
   tools: ToolItem[];
@@ -79,6 +80,8 @@ export function projectTimeline(events: Event[], activeTurnId?: string): Timelin
     return owner;
   }
   let submitted: string | undefined, uncertainPatch = false;
+  let compact: CompactItem | undefined;
+  let step = 0;
   function tool(id: string, name = 'tool'): ToolItem {
     const known = calls.get(id);
     if (known) return known;
@@ -98,7 +101,10 @@ export function projectTimeline(events: Event[], activeTurnId?: string): Timelin
     switch (event.type) {
       case 'turn.started':
         closeTurn(); calls.clear(); paths.clear(); submitted = undefined; uncertainPatch = false;
-        run = undefined; turnId = String(event.turnId ?? '');
+        run = undefined; compact = undefined; step = 0; turnId = String(event.turnId ?? '');
+        break;
+      case 'model.start':
+        step = Number(event.step) + 1;
         break;
       case 'agent.state':
       case 'agent.tool':
@@ -137,6 +143,20 @@ export function projectTimeline(events: Event[], activeTurnId?: string): Timelin
         }
         break;
       }
+      case 'context.trimmed': {
+        // A long turn may need repeated compaction. Keep one expandable notice per turn.
+        if (!compact) {
+          compact = { kind: 'compact', count: 0, text: '' };
+          items.push(compact);
+        }
+        compact.count++;
+        const tools = Number(event.toolResults);
+        const before = Number(event.beforeMessages), after = Number(event.afterMessages);
+        const trimmed = tools > 0 ? '精简了 ' + tools + ' 条工具结果' : '省略了较早的对话';
+        compact.text = '最近一次请求' + trimmed + (before > after ? '，消息从 ' + before + ' 条减少到 ' + after + ' 条' : '') +
+          '。完整记录仍保存在本会话中。';
+        break;
+      }
       case 'extension.warning':
       case 'extension.diagnostic':
         items.push({ kind: 'notice', text: ['扩展提示', event.plugin, event.server, event.message].filter(Boolean).join(' · ') });
@@ -158,7 +178,12 @@ export function projectTimeline(events: Event[], activeTurnId?: string): Timelin
       case 'turn.failed':
         closeTurn();
         if (event.type === 'turn.cancelled') items.push({ kind: 'notice', text: '已停止这一轮任务。' });
-        if (event.type === 'turn.failed') items.push({ kind: 'error', text: String(event.error || '任务失败') });
+        if (event.type === 'turn.failed') {
+          const error = String(event.error || '任务失败');
+          items.push({ kind: 'error', text: step && error === 'Step limit reached before executing tools'
+            ? '该轮已达到 ' + step.toLocaleString('zh-CN') + ' 步上限，最后一组工具未执行。发送「继续」可开始下一轮。'
+            : error });
+        }
         break;
     }
   }

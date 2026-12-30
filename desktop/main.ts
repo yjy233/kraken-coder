@@ -1,14 +1,16 @@
+import { ExternalChrome } from './chrome.js'
 import { SideBrowser } from './browser.js'
 import type { BrowserRequest } from './browser-tool.js'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, safeStorage, session } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { imagePath, localImage } from '../src/tools/images.js'
 import { listChatModels } from '../src/providers/models.js'
 import { HostStore, validateEndpoint, validateSettings } from './host-store.js'
 import { checkedKey, Vault } from './vault.js'
 import { manageExtensions } from './manage-extensions.js'
 import { ProjectWorker } from './project-worker.js'
-import type { Activity, ActivityMap, BrowserControl, GoalState, Project, ProjectView, HostEvent, ServerFrame, Target } from './shared.js'
+import type { Activity, ActivityMap, BrowserControl, ChromeControl, GoalState, Project, ProjectView, HostEvent, ServerFrame, Target } from './shared.js'
 
 const origin = 'kraken://app/'
 const assets: Record<string, string> = {
@@ -23,6 +25,8 @@ const vault = new Vault(safeStorage)
 let store: HostStore
 let win: BrowserWindow | undefined
 let browser: SideBrowser | undefined
+let chrome: ExternalChrome | undefined
+const chromeCleanup = new Set<Promise<void>>()
 let closing = false, stopped = false, promptOpen = false
 let windowGeneration = 0
 
@@ -52,6 +56,12 @@ function serial<T>(id: string, action: () => Promise<T>): Promise<T> {
   return next
 }
 function closeBrowser() {
+  if (chrome) {
+    const closing = chrome.dispose()
+    chromeCleanup.add(closing)
+    void closing.then(() => chromeCleanup.delete(closing))
+    chrome = undefined
+  }
   browser?.dispose()
   browser = undefined
 }
@@ -60,6 +70,10 @@ const delegate = {
     const workspaceId = worker.project.workspaceId
     if (closing || workers.get(workspaceId) !== worker || !browser?.matches({ workspaceId, sessionId })) {
       throw new Error('浏览器仅对当前打开的会话可用')
+    }
+    if (request.target === 'chrome') {
+      if (!chrome) throw new Error('Chrome 会话已关闭')
+      return chrome.run(request, signal)
     }
     return browser.run(request, signal)
   },
@@ -152,6 +166,26 @@ async function request(method: string, args: unknown[]) {
   const [target, a, b, c] = args
   if (method === 'bootstrap') return { projects: store.list(), activity: summary() }
   if (method === 'unwatch') return release(checkedId(target))
+  if (method === 'localImage') {
+    const owner = browser
+    if (!target || !owner?.matches(target as Target) || typeof a !== 'string') throw new Error('图片所属会话已切换')
+    const root = store.get(checkedId((target as Target).workspaceId)).path
+    const result = await localImage(root, a)
+    if (generation !== windowGeneration || browser !== owner) throw new Error('图片所属会话已切换')
+    if (!result.outside || b !== true) return result
+    const confirmed = await dialog.showMessageBox(win!, {
+      type: 'question', message: '在当前会话中查看项目外的图片？',
+      detail: imagePath(a) + '\n\n仅在本机预览。图片内容不会发送给模型。', buttons: ['取消', '查看图片'], cancelId: 0, defaultId: 0,
+    })
+    if (confirmed.response !== 1 || generation !== windowGeneration || browser !== owner) return result
+    const image = await localImage(root, a, true)
+    if (generation !== windowGeneration || browser !== owner) throw new Error('图片所属会话已切换')
+    return image
+  }
+  if (method === 'chrome') {
+    if (!target || !browser?.matches(target as Target) || !chrome) throw new Error('Chrome 会话已切换')
+    return chrome.control(a as ChromeControl)
+  }
   if (method === 'browser') {
     if (!target || !browser?.matches(target as Target)) throw new Error('浏览器会话已切换')
     return browser.control(a as BrowserControl)
@@ -241,6 +275,7 @@ async function request(method: string, args: unknown[]) {
         if (!win || !worker.tokens.has(token) || generation !== windowGeneration) throw new Error('已切换窗口')
         closeBrowser()
         browser = new SideBrowser(token, { workspaceId: id, sessionId }, win, emit)
+        chrome = new ExternalChrome(state => emit({ type: 'chrome-state', target: { workspaceId: id, sessionId }, state }))
         store.setLastSession(id, sessionId)
         return first
       } catch (error) { release(token); throw error }
@@ -295,6 +330,8 @@ async function shutdown() {
   closing = true
   await Promise.allSettled([...locks.values()])
   await Promise.allSettled([...workers.values()].map(worker => worker.close(true)))
+  closeBrowser()
+  await Promise.allSettled(chromeCleanup)
   stopped = true
   app.quit()
 }

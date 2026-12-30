@@ -40,7 +40,8 @@ export interface Schema {
   maximum?: number;
 }
 export interface ToolSpec { name: string; description: string; parameters: Schema }
-export interface ModelReply extends Omit<Message, 'role' | 'toolCallId' | 'steered' | 'skillContext' | 'hookContext' | 'hookFeedback' | 'jobStarted' | 'jobResult' | 'agentMail' | 'agentInputId'> {}
+export interface TokenUsage { inputTokens: number; outputTokens: number; totalTokens: number }
+export interface ModelReply extends Omit<Message, 'role' | 'toolCallId' | 'steered' | 'skillContext' | 'hookContext' | 'hookFeedback' | 'jobStarted' | 'jobResult' | 'agentMail' | 'agentInputId'> { usage?: TokenUsage }
 export interface Provider {
   name: string;
   complete(messages: readonly Message[], tools: ToolSpec[], signal: AbortSignal): Promise<ModelReply>;

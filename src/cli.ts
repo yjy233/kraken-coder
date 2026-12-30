@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline/promises';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { defaults, loadConfig, loadEnv, type Config } from './config.js';
+import { defaults, loadConfig, loadEnv, MAX_STEPS, type Config } from './config.js';
 import { apiKeyForConfig, isModelProvider } from './providers/profiles.js';
 import { runTurn } from './core/agent.js';
 import { errorText } from './core/validation.js';
@@ -43,10 +43,13 @@ const help = `kraken-coder — Codex 风格 Coding Agent 教学项目（Node.js 
   --mode reference|learner       两份独立算法，默认 reference
   --approval ask|auto-review|full-auto|read-only|workspace-write   默认 ask
   --allow-shell                 允许考虑本机 shell（无 OS 沙箱）；仍受审批策略控制
-  --max-steps N --context-chars N
+  --max-steps N                 每轮主 Agent 模型请求次数上限，含最终答复（1–${MAX_STEPS}，默认 ${defaults.maxSteps}）
+  --context-chars N             字符预算
   --context-window-tokens N|auto    手动模型窗口，auto 为自动探测，0 为字符预算
   --context-compact-ratio N         压缩比例（0.1–0.95，默认 0.8）
-  --request-timeout-ms N --turn-timeout-ms N
+  --effort auto|low|medium|high|xhigh|max    模型推理强度，默认由服务商决定
+  --request-timeout-ms N         模型连续无输出时限，默认 600000 毫秒
+  --turn-timeout-ms N            整轮任务时限，默认 3 小时
   --env-file PATH                .env 文件；已有 shell 环境优先
   --port N                       serve 监听端口，固定绑定 127.0.0.1
   --server URL                   聊天、会话、诊断及扩展查询连接已有本机服务
@@ -61,7 +64,7 @@ async function main(): Promise<void> {
     help: { type: 'boolean', short: 'h' }, trace: { type: 'boolean' }, debug: { type: 'boolean' }, json: { type: 'boolean' }, all: { type: 'boolean' },
     'allow-shell': { type: 'boolean' }, cwd: { type: 'string' }, home: { type: 'string' }, session: { type: 'string' }, message: { type: 'string', short: 'm' },
     'model-provider': { type: 'string' }, provider: { type: 'string' }, mode: { type: 'string' }, approval: { type: 'string' }, model: { type: 'string' }, 'base-url': { type: 'string' },
-    'max-steps': { type: 'string' }, 'context-chars': { type: 'string' }, 'request-timeout-ms': { type: 'string' }, 'turn-timeout-ms': { type: 'string' },
+    effort: { type: 'string' }, 'max-steps': { type: 'string' }, 'context-chars': { type: 'string' }, 'request-timeout-ms': { type: 'string' }, 'turn-timeout-ms': { type: 'string' },
     'context-window-tokens': { type: 'string' }, 'context-compact-ratio': { type: 'string' },
     'env-file': { type: 'string' }, plugin: { type: 'string', multiple: true }, stage: { type: 'string' }, port: { type: 'string' }, server: { type: 'string' },
   } });
@@ -96,7 +99,7 @@ async function main(): Promise<void> {
   if (flags.port !== undefined && command !== 'serve') throw new Error('--port is only supported by serve');
   if (flags.server && !['exec', 'chat', 'sessions', 'doctor', 'skills', 'plugins', 'hooks'].includes(command)) throw new Error('--server supports chat, exec, sessions, doctor, skills, plugins and hooks');
   if (flags.server) {
-    for (const key of ['cwd', 'home', 'plugin', 'provider', 'model-provider', 'model', 'mode', 'approval', 'base-url', 'allow-shell', 'max-steps', 'context-chars', 'context-window-tokens', 'context-compact-ratio', 'request-timeout-ms', 'turn-timeout-ms'] as const) {
+    for (const key of ['cwd', 'home', 'plugin', 'provider', 'model-provider', 'model', 'mode', 'approval', 'base-url', 'allow-shell', 'effort', 'max-steps', 'context-chars', 'context-window-tokens', 'context-compact-ratio', 'request-timeout-ms', 'turn-timeout-ms'] as const) {
       if (flags[key] !== undefined) throw new Error(`--${key} is owned by the server; set it when starting serve`);
     }
   }
@@ -132,6 +135,7 @@ async function main(): Promise<void> {
     overrides.modelProvider = flags['model-provider'];
   }
   if (flags['base-url'] !== undefined) overrides.baseUrl = flags['base-url'];
+  if (flags.effort !== undefined) overrides.reasoningEffort = flags.effort as Config['reasoningEffort'];
   const windowFlag = flags['context-window-tokens'];
   if (windowFlag !== undefined) overrides.contextWindowTokens = windowFlag === 'auto' ? null : Number(windowFlag);
   else if (flags['context-chars'] !== undefined) overrides.contextWindowTokens = 0;

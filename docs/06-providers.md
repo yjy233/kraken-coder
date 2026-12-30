@@ -47,19 +47,21 @@ KRAKEN_OPENROUTER_MODEL=厂商/模型ID
 | approval | ask | 工具审批策略 |
 | model | 空 | 线上服务必须指定 |
 | baseUrl | 空；responses 自动使用 OpenAI v1 | API 根地址，不包含具体资源路径 |
-| maxSteps | 16 | 每回合模型请求数，包含最终答复 |
+| maxSteps | 2000 | 主 Agent 每回合模型请求数，包含最终答复。可设为 1 到 2000 |
+| reasoningEffort | auto | 使用模型默认值，或按模型支持情况选择 low、medium、high、xhigh、max |
 | contextChars | 120000 | 未获得 token 窗口时使用的本地字符预算 |
 | contextWindowTokens | null（自动） | 手动填写 token 窗口，填 0 使用字符预算 |
 | contextCompactRatio | 0.8 | token 窗口触发压缩的比例，可填 0.1–0.95 |
-| requestTimeoutMs | 180000（3 分钟） | 单次 HTTP 请求和读取响应总超时，最长 10 分钟 |
+| requestTimeoutMs | 600000（10 分钟） | 模型连续无输出的时限，最长 10 分钟 |
 | turnTimeoutMs | 10800000（3 小时） | 整个回合，包括审批等待与工具执行，最长 3 小时 |
 
 `--allow-shell` 是独立 CLI 开关，不存入配置文件。`KRAKEN_HOME` 可设置运行数据目录，CLI `--home` 优先。
 
-时限也可在 `.env` 中手动配置，单位为毫秒：
+可在 `.env` 中手动配置下列值。时限单位为毫秒。
 
 ```dotenv
-KRAKEN_REQUEST_TIMEOUT_MS=180000
+KRAKEN_REASONING_EFFORT=auto
+KRAKEN_REQUEST_TIMEOUT_MS=600000
 KRAKEN_TURN_TIMEOUT_MS=10800000
 KRAKEN_CONTEXT_WINDOW_TOKENS=auto
 KRAKEN_CONTEXT_COMPACT_RATIO=0.8
@@ -67,9 +69,11 @@ KRAKEN_CONTEXT_COMPACT_RATIO=0.8
 
 手动修改后重启服务。网页右上角「运行设置」可以修改上述字段并保存到启动时使用的环境文件（`--env-file` 或默认 `.env`），从下一轮生效。正在执行的回合继续使用启动时的配置快照。保存时会保留 API Key 和其他环境设置。服务重启后仍按命令行 > 环境变量 > config.json > 默认值的顺序取值。
 
-Kraken 从当前供应商的 `GET /models` 按模型 ID 读取窗口，支持 [火山方舟的 `context_window`](https://docs.volcengine.com/docs/ark/models-api?lang=zh) 和 [OpenRouter 的 `context_length`](https://openrouter.ai/docs/api/api-reference/models/get-model)。预算为 `floor(窗口 × 压缩比例)`，有单独的输入上限时取较小值。发现结果会缓存，缺少窗口字段或发现请求失败时使用本地字符预算。CLI 可用 `--context-window-tokens N|auto` 和 `--context-compact-ratio 0.7`。单独传 `--context-chars N` 会直接选择字符预算。请求前以 UTF-8 JSON 大小估算 token，触发后的处理见 [上下文裁剪](05-sessions-and-context.md#l4-的预算)。
+Kraken 从当前供应商的 `GET /models` 按模型 ID 读取窗口，支持 [火山方舟的 `context_window`](https://docs.volcengine.com/docs/ark/models-api?lang=zh) 和 [OpenRouter 的 `context_length`](https://openrouter.ai/docs/api/api-reference/models/get-model)。预算为 `floor(窗口 × 压缩比例)`，有单独的输入上限时取较小值。发现结果会缓存。自动探测失败时，OpenRouter 的 [DeepSeek V4.1 Flash 1214](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214) 预设使用 1,048,576 tokens，其他模型回退到本地字符预算。手动设置窗口优先，并跳过探测。CLI 可用 `--context-window-tokens N|auto` 和 `--context-compact-ratio 0.7`。单独传 `--context-chars N` 会直接选择字符预算。请求前以 UTF-8 JSON 大小估算 token，触发后的处理见 [上下文裁剪](05-sessions-and-context.md#l4-的预算)。
 
-单次请求时限包含思考及整个流式输出，收到增量不会重置计时。报错会明确区分“模型单次请求超时”和“整轮任务超时”；`update_plan` 的 completed 只是模型更新的计划状态，不等于最终答案已经成功返回。
+CLI 可用 `--effort high` 设置推理强度。自动档省略该参数。普通 Chat 兼容接口使用 `reasoning_effort`，[OpenRouter](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) 和 [Responses](https://developers.openai.com/api/docs/guides/reasoning) 使用 `reasoning.effort`。支持的档位因模型而异，服务拒绝时可切回自动。
+
+请求发出时开始计时，流式正文、推理或工具调用产生增量会重新计时。SSE 心跳、空帧及单纯的用量帧不会延长等待。持续输出可以超过 10 分钟。取消、网络故障、无效终态和整轮 3 小时时限独立处理。已有配置指定更短时限的，仍以显式配置为准。
 
 ## Chat Completions
 

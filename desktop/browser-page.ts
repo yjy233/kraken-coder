@@ -4,14 +4,18 @@ import type { BrowserAction } from './browser-tool.js'
 // JSON data, never model-supplied source, selectors, or expressions.
 export function pageAction(command: Exclude<BrowserAction, { action: 'navigate' }>, nonce: string, url: string) {
   if (location.href !== url) throw new Error('页面已跳转，请重新读取')
-  const scope = globalThis as typeof globalThis & { targets?: Map<string, { node: HTMLElement; label: string }> }
+  const scope = globalThis as typeof globalThis & { targets?: Map<string, { node: HTMLElement; label: string; href?: string }> }
   const visible = (node: HTMLElement) => {
     const box = node.getBoundingClientRect()
     return node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && box.width > 0 && box.height > 0 &&
       box.top < innerHeight && box.bottom > 0 && box.left < innerWidth && box.right > 0
   }
-  const allowed = (node: HTMLElement) => !(node instanceof HTMLInputElement) ||
-    ['text', 'search', 'url', 'button', 'submit', 'radio', 'checkbox'].includes(node.type)
+  const allowed = (node: HTMLElement) => {
+    if (node instanceof HTMLAnchorElement) return ['http:', 'https:'].includes(node.protocol) && !node.username && !node.password
+    return !(node instanceof HTMLInputElement) ||
+      ['text', 'search', 'url', 'button', 'submit', 'radio', 'checkbox'].includes(node.type)
+  }
+  const href = (node: HTMLElement) => node instanceof HTMLAnchorElement ? node.href : undefined
   const label = (node: HTMLElement) => (node.getAttribute('aria-label') || node.innerText ||
     node.getAttribute('placeholder') || node.getAttribute('title') || node.getAttribute('name') || '').trim().slice(0, 140)
   if (command.action === 'snapshot') {
@@ -20,7 +24,7 @@ export function pageAction(command: Exclude<BrowserAction, { action: 'navigate' 
     for (const node of document.querySelectorAll<HTMLElement>('a[href], button, input, textarea, [role=button], [role=link]')) {
       if (!visible(node) || !allowed(node) || node.matches(':disabled, [aria-disabled=true]')) continue
       const ref = nonce + ':' + targets.size, name = label(node)
-      targets.set(ref, { node, label: name })
+      targets.set(ref, { node, label: name, href: href(node) })
       controls.push({ ref, role: node.getAttribute('role') || node.localName, label: name })
       if (targets.size >= 40) break
     }
@@ -48,7 +52,7 @@ export function pageAction(command: Exclude<BrowserAction, { action: 'navigate' 
   }
   const entry = scope.targets?.get(command.ref)
   if (!entry || !entry.node.isConnected || !visible(entry.node) || !allowed(entry.node) ||
-    entry.label !== label(entry.node) || entry.node.matches(':disabled, [aria-disabled=true]')) {
+    entry.label !== label(entry.node) || entry.href !== href(entry.node) || entry.node.matches(':disabled, [aria-disabled=true]')) {
     throw new Error('控件已变化，请重新读取页面')
   }
   const el = entry.node

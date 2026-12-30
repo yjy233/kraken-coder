@@ -91,6 +91,27 @@ export class DemoProvider implements Provider {
     const results = turn.filter(m => m.role === 'tool');
     const last = results.at(-1);
     if (last && JSON.parse(last.content).ok === false) return { content: `演示停止：${JSON.parse(last.content).error}` };
+    if (input.startsWith('/image ')) {
+      if (!tools?.some(tool => tool.name === 'show_image')) return { content: '请在桌面端或 Web 会话中查看图片。' };
+      return last ? { content: '可点击图片放大查看。' } : call('show_image', { path: input.slice(7).trim() });
+    }
+    if (input === '/canvas') {
+      if (!tools?.some(tool => tool.name === 'render_canvas')) return { content: '请在桌面端或 Web 会话中查看 Canvas。' };
+      if (last) return { content: '这张示例图展示了七天的测试通过率，可展开查看或复制 SVG 源码。' };
+      return call('render_canvas', {
+        title: '测试通过率 · 示例数据', format: 'svg',
+        content: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 330" font-family="system-ui,sans-serif">
+          <rect width="800" height="330" fill="#f5f8fc"/><text x="40" y="54" font-size="20" fill="#344867">最近七天</text>
+          <text x="38" y="114" fill="#132543" font-weight="650" font-size="50">98.4%</text>
+          <text x="222" y="106" font-size="18" fill="#15775c">↑ 6.3 个百分点</text>
+          <path d="M48 148H752M48 208H752M48 268H752" stroke="#d3ddea" stroke-dasharray="4 5"/>
+          <path d="M48 247L165 222L282 235L399 191L516 202L633 165L750 139V268H48Z" fill="#dbe8ff"/>
+          <path d="M48 247L165 222L282 235L399 191L516 202L633 165L750 139" fill="none" stroke="#2e63d5" stroke-width="5" stroke-linejoin="round"/>
+          <circle cx="750" cy="139" r="7" fill="#2e63d5" stroke="white" stroke-width="3"/>
+          ${[...'一二三四五六日'].map((day,i) => '<text x="' + (48 + i * 117) + '" y="302" text-anchor="middle" font-size="16" fill="#566985">周' + day + '</text>').join('')}
+        </svg>`,
+      });
+    }
     if (input === '/ask') {
       if (!tools?.some(tool => tool.name === 'ask_user_question')) return { content: '请在支持交互提问的客户端中运行 /ask。' };
       if (!last) return call('ask_user_question', { questions: [

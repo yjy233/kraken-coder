@@ -9,7 +9,8 @@ import { join } from 'node:path'
 import { HostStore, validateEndpoint, validateSettings } from '../host-store.js'
 import type { Settings } from '../shared.js'
 
-const defaults: Settings = { provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false }
+const legacy = { provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false } as const
+const defaults: Settings = { ...legacy, reasoningEffort: 'auto', contextWindowTokens: null, contextChars: 120_000, contextCompactRatio: 0.8 }
 const online: Settings = { ...defaults, provider: 'compatible', model: 'vendor/chat:latest', baseUrl: 'https://api.example.com/v1' }
 
 function fixture(t: TestContext) {
@@ -141,4 +142,24 @@ test('a failed atomic replacement keeps the last committed memory state and remo
   rmSync(file, { recursive: true })
   renameSync(file + '.bak', file)
   assert.deepEqual(new HostStore(data).list(), [saved])
+})
+
+
+test('legacy projects get defaults and model tuning stays scoped to a project after restart', t => {
+  const { directory, data, store, file } = fixture(t)
+  const { workspaceId } = store.add(directory('repo'))
+  const registry = JSON.parse(readFileSync(file, 'utf8'))
+  registry.projects[0].settings = legacy
+  writeFileSync(file, JSON.stringify(registry))
+  const migrated = new HostStore(data)
+  assert.deepEqual(migrated.get(workspaceId).settings, defaults)
+  const tuned = { ...online, reasoningEffort: 'high' as const, contextWindowTokens: 1_048_576, contextChars: 500_000, contextCompactRatio: 0.65 }
+  migrated.saveSettings(workspaceId, tuned)
+  assert.deepEqual(migrated.add(directory('another')).settings, defaults)
+  assert.deepEqual(new HostStore(data).get(workspaceId).settings, tuned)
+  for (const invalid of [{ reasoningEffort: 'unsupported' }, { reasoningEffort: null }, { contextWindowTokens: -1 },
+    { contextCompactRatio: 0.09 }, { contextCompactRatio: 0.96 }, { contextCompactRatio: '80' },
+    { contextWindowTokens: 1.5 }, { contextWindowTokens: '65536' }, { contextChars: 999 }, { contextChars: 2_000_001 }]) {
+    assert.throws(() => validateSettings({ ...tuned, ...invalid }))
+  }
 })

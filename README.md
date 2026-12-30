@@ -40,7 +40,12 @@ npm run desktop:package
 
 双击 `desktop/release/Kraken Desktop-darwin-arm64/Kraken Desktop.app` 即可独立运行。打包脚本仅做本地临时签名，尚未通过 Apple 公证。项目测试所需的 Git、Node.js 等工具仍由本机提供。
 
-输入 `/` 查看命令。用 `/model` 选择 OpenRouter，首次选择时预填 `deepseek/deepseek-v4.1-flash-1214`。输入 `/goal 修复失败的测试并验证` 启动目标，`/pause` 暂停，`/resume` 继续。`/browser` 打开侧边浏览器，可以直接浏览，或在逐次审批后查看 Agent 操作。会话菜单支持归档、恢复与永久删除。
+输入 `/` 查看命令。用 `/model` 选择 OpenRouter，首次选择时预填 `deepseek/deepseek-v4.1-flash-1214`。在线模型可以设置推理强度、最大上下文窗口和自动压缩比例。窗口支持自动识别、32K 到 1M 的预设，以及自定义 token 数。悬停输入框下方的用量可以查看最近一次请求的输入、输出和压缩阈值，点击即可调整。见[用量与压缩规则](docs/05-sessions-and-context.md#l4-的预算)。
+
+- `/goal 修复失败的测试并验证` 启动目标，`/pause` 暂停，`/resume` 继续。主 Agent 每轮默认最多请求模型 2,000 次，连续 10 分钟无模型输出才触发空闲超时。
+- `/browser` 打开内置浏览器，完全权限下可连续操作。`/chrome` 打开当前会话专用的外部 Chrome，操作仍需逐次确认。
+- `/archive` 归档会话，`/restore` 恢复，`/delete` 确认后永久删除。Web 端也可通过会话菜单管理。
+- 离线 Demo 可试 `/canvas` 和 `/image logo.png`。在线模型可调用 `render_canvas`、`show_image`，也可用 Markdown 引用图片。[桌面操作与预览](docs/13-desktop-architecture.md#上下文窗口与推理强度)
 
 在 Demo 模式发送 **`/ask`**，即可在桌面端、Web 或交互式 CLI 体验单选、多选和文字回答。接入真实模型后，模型可以调用 `ask_user_question` 澄清需求，提交后会继续当前回合。跳过问题会告知模型你没有回答，停止任务则会取消整个回合。回答会写入会话并发给模型，请勿填写密钥。详见[提问协议](docs/10-agent-server.md#向用户提问)。
 
@@ -233,7 +238,7 @@ web/                     聊天页面、工具轨迹、审批与连接状态
 
 ## 教学取舍
 
-本项目完整实现上述学习范围，并提供自己的本机 Agent Server 与 桌面、Web 和 CLI 客户端。Codex 上游更广泛的工程功能——原生 TUI、上游 app-server 协议兼容、OAuth 登录、OS 沙箱、远端 compaction、插件市场、远程 MCP、PTY 长任务——不在这个版本内。L4 通过可检查的**整轮裁剪**控制上下文。Agent Server 支持有时限的非交互式后台命令和完成后自动续轮，直接 CLI 保留同步 shell。服务重启后可查历史状态。多文件补丁先做全量预检，但不提供跨文件崩溃事务。
+本项目完整实现上述学习范围，并提供自己的本机 Agent Server 与 桌面、Web 和 CLI 客户端。Codex 上游更广泛的工程功能——原生 TUI、上游 app-server 协议兼容、OAuth 登录、OS 沙箱、远端 compaction、插件市场、远程 MCP、PTY 长任务——不在这个版本内。L4 通过整轮裁剪、缩短工具输出和本地摘要控制上下文。Agent Server 支持有时限的非交互式后台命令和完成后自动续轮，直接 CLI 保留同步 shell。服务重启后可查历史状态。多文件补丁先做全量预检，但不提供跨文件崩溃事务。
 
 上游参考固定为 openai/codex 的提交 `5c3ff1dabf644169f4bd74b215719f381e4fdb3f`；本地 checkout 位置因人而异，文档中以 `$CODEX_REPO` 指代。具体源码路径、对应关系与差异见 [Codex 源码导读](docs/02-codex-reference.md)。
 

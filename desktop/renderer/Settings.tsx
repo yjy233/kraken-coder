@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, CircleAlert, Eye, EyeOff, LoaderCircle, X } from 'lucide-react';
 import type { ProjectView, Settings } from '../shared.js';
 import { OPENROUTER_DEFAULT_MODEL } from '../../src/providers/profiles.js';
+import { efforts, windows, windowLabel } from './ContextUsage.js';
 import { errorText } from './useWorkspace.js';
 
 export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -28,7 +29,7 @@ const help: Record<Settings['approval'], string> = {
   'read-only': '仅读取文件和更新计划，禁止写入与命令执行。',
   'auto-review': '模型会自动审核操作，无法判断时再向你确认。',
   'workspace-write': '可直接修改项目文件，运行命令前需要你确认。',
-  'full-auto': '文件修改和已启用的命令将直接执行，无需确认。',
+  'full-auto': '文件修改、已启用的命令和内置浏览器操作将直接执行。页面内容会发送给模型。外部 Chrome 仍逐次确认。',
 };
 const providers = [
   { name: '离线 Demo', provider: 'demo', url: '' },
@@ -43,6 +44,12 @@ export function SettingsDialog({ view, close, saved }: {
 }) {
   const { settings: initial, workspaceId } = view.project;
   const [settings, setSettings] = useState(initial);
+  const [customWindow, setCustomWindow] = useState(!!initial.contextWindowTokens && !windows.includes(initial.contextWindowTokens));
+  const [adjustFallback, setAdjustFallback] = useState(false);
+  const tokens = settings.contextWindowTokens;
+  const percent = Math.round(settings.contextCompactRatio * 100);
+  const windowMode = customWindow ? 'custom' : tokens === null ? 'auto' : tokens === 0 ? 'chars' : String(tokens);
+
   const [source, setSource] = useState(() => initial.provider === 'demo' ? 0 : initial.provider === 'responses' ? 4 :
     providers.findIndex(p => p.url === initial.baseUrl && p.provider === 'compatible') > 0
       ? providers.findIndex(p => p.url === initial.baseUrl && p.provider === 'compatible') : 3);
@@ -135,11 +142,54 @@ export function SettingsDialog({ view, close, saved }: {
                 {models.map(model => <option key={model} value={model}>{model}</option>)}
               </select>
             </div>}
+            <div className="model-controls">
+              <label>推理强度
+                <select aria-label="推理强度" value={settings.reasoningEffort}
+                  onChange={e => update({ reasoningEffort: e.target.value as Settings['reasoningEffort'] })}>
+                  {Object.entries(efforts).map(([value, label]) => <option key={value} value={value}>
+                    {value === 'auto' ? '模型默认' : label + ' · ' + value}
+                  </option>)}
+                </select>
+              </label>
+              <label>最大上下文窗口
+                <select aria-label="最大上下文窗口" value={windowMode} onChange={e => {
+                  const value = e.target.value;
+                  setCustomWindow(value === 'custom');
+                  update({ contextWindowTokens: value === 'auto' ? null : value === 'chars' ? 0 :
+                    value === 'custom' ? tokens || 131_072 : Number(value) });
+                }}>
+                  <option value="auto">自动识别</option>
+                  {windows.map(n => <option key={n} value={n}>{windowLabel(n)} tokens</option>)}
+                  <option value="custom">自定义 tokens</option>
+                  <option value="chars">按字符数限制</option>
+                </select>
+              </label>
+            </div>
+            {customWindow && <label>最大上下文窗口（tokens）
+              <input type="number" min={1} max={Number.MAX_SAFE_INTEGER} required value={tokens || ''}
+                onChange={e => update({ contextWindowTokens: Number(e.target.value) })} />
+            </label>}
+            {windowMode !== 'chars' && <label className="compression-ratio">自动压缩阈值
+              <input type="range" aria-label="自动压缩阈值" aria-valuetext={percent + '%'} min={10} max={95}
+                value={percent} onChange={e => update({ contextCompactRatio: Number(e.target.value) / 100 })} />
+              <output>{percent}%</output>
+            </label>}
+            {windowMode === 'auto' && <p>
+              无法识别且没有模型预设时使用 {settings.contextChars.toLocaleString('en-US')} 字符。
+              <button className="budget-edit" type="button" aria-expanded={adjustFallback}
+                onClick={() => setAdjustFallback(!adjustFallback)}>{adjustFallback ? '收起' : '调整备用预算'}</button>
+            </p>}
+            {(windowMode === 'chars' || (windowMode === 'auto' && adjustFallback)) && <label>本地字符预算
+              <input type="number" required min={1000} max={2_000_000} value={settings.contextChars || ''}
+                onChange={e => update({ contextChars: Number(e.target.value) })} />
+            </label>}
+            {(settings.reasoningEffort !== 'auto' || !!tokens) && <p>请按模型支持的档位和窗口选择。{tokens ?
+              '预计用到 ' + Math.floor(tokens * settings.contextCompactRatio).toLocaleString('en-US') + ' tokens 时自动压缩。' : ''}</p>}
           </>}
         </div>
         <div className="form-section">
           <label>工具权限
-            <select value={settings.approval} onChange={e => update({ approval: e.target.value as Settings['approval'] })}>
+            <select aria-label="工具权限" value={settings.approval} onChange={e => update({ approval: e.target.value as Settings['approval'] })}>
               {Object.entries(permissions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>

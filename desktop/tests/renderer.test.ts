@@ -10,6 +10,8 @@ import type { Event } from '../../src/core/types.js';
 import type { AgentInfo, AgentMail } from '../../src/runtime/types.js';
 import { createAgentService } from '../../src/server/agent-service.js';
 import type { ServerFrame } from '../../src/server/protocol.js';
+import { ContextUsage } from '../renderer/ContextUsage.js';
+import type { Settings } from '../shared.js';
 import { AgentCard, AgentDetails } from '../renderer/AgentCard.js';
 import { projectTimeline, receive, type Conversation, type Timeline } from '../renderer/session.js';
 import type { Workspace } from '../renderer/useWorkspace.js';
@@ -218,4 +220,41 @@ test('question requests follow live state and snapshots without crossing session
   assert.equal(receive(pending, 'session', { ...frame, sessionId: 'other' }), pending);
   assert.deepEqual(receive(null, 'session', { type: 'snapshot', snapshot: { ...snapshot, questions } }), pending);
   assert.equal(receive(pending, 'session', frame)?.questions, undefined);
+});
+
+
+test('one compaction notice per turn distinguishes history removal from shortened tool results', () => {
+  const trim = { type: 'context.trimmed', beforeMessages: 30, afterMessages: 30, toolResults: 1 };
+  const { items } = projectTimeline([start, trim, { ...trim, toolResults: 3 },
+    { ...start, turnId: 'next' }, { ...trim, afterMessages: 14, toolResults: 0 }]);
+  const notes = items.filter(row => row.kind === 'compact');
+  assert.deepEqual(notes.map(note => note.count), [2, 1]);
+  assert.match(notes[0].text, /精简了 3 条工具结果/);
+  assert.match(notes[1].text, /省略了较早的对话.*30 条减少到 14 条/);
+  assert.doesNotMatch(notes[1].text, /0 条工具结果/);
+});
+
+
+test('context meter uses the latest request, distinguishes provider usage from estimates and handles model changes', () => {
+  const config: Settings = { model: 'test', provider: 'compatible', baseUrl: 'http://localhost', allowShell: false, approval: 'ask',
+    contextWindowTokens: null, contextChars: 120000, reasoningEffort: 'high', contextCompactRatio: 0.8 };
+  const budget = { source: 'profile', windowTokens: 1_048_576, thresholdTokens: 838_860 };
+  const request = { type: 'context.usage', source: 'estimate', inputTokens: 150_000, outputTokens: 0, totalTokens: 150_000, budget };
+  const complete = { ...request, source: 'api', inputTokens: 130_000, outputTokens: 1_072, totalTokens: 131_072 };
+  const render = (events: Event[], model = config.model) => renderToStaticMarkup(createElement(ContextUsage,
+    { config: { ...config, model }, open() {}, events: [{ ...start, model: config.model }, ...events] }));
+  assert.match(render([request]), /约 150,000 \/ 1M tokens .*14%.*模型预设.*本地估算/);
+  const html = render([request, complete]);
+  assert.match(html, /131,072 \/ 1M tokens .*13%.*接口返回.*130,000 \/ 1,072/);
+  assert.doesNotMatch(html, /150,000/);
+  assert.doesNotMatch(render([request, complete], 'changed-model'), /131,072/);
+  assert.doesNotMatch(render([request, complete, { ...start, model: 'test' }]), /131,072/);
+});
+
+test('an older session labels the previous step limit without applying it to a new turn', () => {
+  const { items } = projectTimeline([start, { type: 'model.start', step: 15 },
+    { type: 'turn.failed', error: 'Step limit reached before executing tools' },
+    { ...start, turnId: 'new', maxSteps: 2000 }]);
+  assert.equal(items[0]?.kind, 'error');
+  assert.match((items[0] as { text: string }).text, /16 步上限.*最后一组工具未执行/);
 });

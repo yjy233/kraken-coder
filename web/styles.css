@@ -66,7 +66,36 @@ button, a, summary, textarea { -webkit-tap-highlight-color: transparent; }
 #workspace-location { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-list { overflow: auto; flex: 1; min-height: 0; scrollbar-width: thin; }
 .sidebar-empty { margin: 6px 12px; }
+.session-row { position: relative; }
 .session-item { gap: 9px; font-size: 13px; }
+.session-more.icon-button {
+  position: absolute; right: 3px; top: 3px; color: var(--muted); font-size: 11px; letter-spacing: 1px;
+}
+.session-more:disabled { opacity: .45; }
+.session-row:has(.session-more:hover) .session-item { background: #eeeef1; }
+.session-row .session-more:enabled:hover { background: #dedfe5; color: var(--ink); }
+@media (hover: hover) and (pointer: fine) {
+  .session-row:not(:hover):not(:focus-within) .session-more { opacity: 0; }
+  .session-row:is(:hover, :focus-within) time { visibility: hidden; }
+}
+@media (hover: none), (pointer: coarse) {
+  .session-row time { visibility: hidden; }
+}
+#manage-description { overflow-wrap: anywhere; }
+#remove-session, #cancel-delete { color: var(--ink); border-color: var(--line); background: white; }
+#remove-session { margin-right: auto; color: #b62e2e; }
+#remove-session:enabled:hover, .delete-archive:enabled:hover { background: #fff0f1; }
+#cancel-delete:enabled:hover, .restore-session:enabled:hover { background: #edf2fa; }
+#confirm-delete { background: #c63131; border-color: #c63131; }
+#confirm-delete:enabled:hover { background: #a42121; }
+#session-dialog button:disabled, #archives-dialog button:disabled { opacity: .5; }
+#archive-list { margin-top: 12px; }
+.archive-row { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 7px 0; }
+.archive-row + .archive-row { border-top: 1px solid var(--line); }
+.archive-row > span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.archive-row .icon { color: var(--muted); width: 17px; }
+.archive-row button { flex: none; border-radius: 6px; padding: 6px 9px; font-size: 13px; color: var(--blue); }
+.archive-row .delete-archive { color: #b62e2e; }
 .session-item > .icon { width: 17px; height: 17px; color: #707580; }
 .session-item > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item.active { background: #e9ebef; }

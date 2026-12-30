@@ -185,7 +185,7 @@ test('HTTP failures never expose remote body; request timeout aborts waiting', a
   });
   const waiting = await server(() => {}); t.after(waiting.close);
   const q = new CompatibleProvider({ baseUrl: waiting.url, model: 'fixture', timeoutMs: 30 }, reference.decodeChat);
-  await assert.rejects(q.complete([], [], new AbortController().signal), /模型单次请求超时/);
+  await assert.rejects(q.complete([], [], new AbortController().signal), /模型连续 0.03 秒没有新输出/);
 });
 test('Provider URL rejects embedded credentials and remote plaintext HTTP', () => {
   for (const url of ['https://user:pass@example.com/v1', 'http://example.com/v1', 'https://example.com/v1?key=x']) assert.throws(() => apiUrl(url, 'responses'));

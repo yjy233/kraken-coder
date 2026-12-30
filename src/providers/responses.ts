@@ -1,3 +1,4 @@
+import { tokenUsage } from '../context/usage.js';
 import type { Emit, Message, ModelReply, Provider, ToolSpec } from '../core/types.js';
 import { object, string, validateReply } from '../core/validation.js';
 import { apiUrl, boundedText, post, withRequestTimeout, type HttpOptions } from './http.js';
@@ -28,6 +29,8 @@ export function decodeResponse(value: unknown): ModelReply {
       }
     } else if (item.type !== 'reasoning') throw new Error(`Unsupported Responses item: ${String(item.type)}`);
   }
+  const usage = tokenUsage(response.usage);
+  if (usage) reply.usage = usage;
   validateReply(reply); return reply;
 }
 export class ResponsesProvider implements Provider {
@@ -36,18 +39,25 @@ export class ResponsesProvider implements Provider {
     this.name = `responses:${options.model}:${apiUrl(options.baseUrl, 'responses')}`;
   }
   async complete(messages: readonly Message[], tools: ToolSpec[], signal: AbortSignal): Promise<ModelReply> {
-    return withRequestTimeout(this.options.timeoutMs, signal, timeout => this.request(messages, tools, timeout));
+    return withRequestTimeout(this.options.timeoutMs, signal, (timeout, progress) => this.request(messages, tools, timeout, progress));
   }
-  private async request(messages: readonly Message[], tools: ToolSpec[], timeout: AbortSignal): Promise<ModelReply> {
+  private async request(messages: readonly Message[], tools: ToolSpec[], timeout: AbortSignal, progress: () => void): Promise<ModelReply> {
+    const effort = this.options.reasoningEffort;
     const response = await post(this.options, 'responses', {
+      ...(effort && effort !== 'auto' ? { reasoning: { effort } } : {}),
       model: this.options.model, input: responseInput(messages), store: false, stream: true,
       include: ['reasoning.encrypted_content'],
       tools: tools.map(t => ({ type: 'function', ...t, strict: false })),
     }, timeout);
-    if (!response.headers.get('content-type')?.includes('text/event-stream')) return decodeResponse(JSON.parse(await boundedText(response)));
+    if (!response.headers.get('content-type')?.includes('text/event-stream')) return decodeResponse(JSON.parse(await boundedText(response, progress)));
     if (!response.body) throw new Error('Empty Responses stream');
     for await (const raw of sse(response.body)) {
       const event = object(raw);
+      if (typeof event.delta === 'string' && event.delta && [
+        'response.output_text.delta', 'response.reasoning_text.delta', 'response.reasoning_summary_text.delta',
+        'response.function_call_arguments.delta', 'response.refusal.delta',
+      ].includes(String(event.type))) progress();
+      if (event.type === 'response.output_item.added' && event.item && object(event.item).type === 'function_call') progress();
       if (event.type === 'response.output_text.delta') this.emit({ type: 'model.delta', text: string(event.delta) });
       if (['error', 'response.failed', 'response.incomplete'].includes(String(event.type))) throw new Error(`Responses stream failed: ${String(event.type)}`);
       // 未收到 completed 的部分文本绝不能作为成功回合落盘，更不能执行半个工具调用。

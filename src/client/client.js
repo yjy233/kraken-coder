@@ -56,6 +56,14 @@ export class AgentClient {
   saveModelSelection(input) { return this.request('/model-selection', input); }
   /** @returns {Promise<import('../server/protocol.js').SessionSummary[]>} */
   async sessions() { return (await this.request('/sessions')).sessions; }
+  /** @returns {Promise<import('../server/protocol.js').SessionSummary[]>} */
+  async archives() { return (await this.request('/archives')).sessions; }
+  /** @param {string} id @returns {Promise<{ok:true}>} */
+  archiveSession(id) { return this.request(`/sessions/${encodeURIComponent(id)}/archive`, {}); }
+  /** @param {string} id @returns {Promise<{ok:true}>} */
+  restoreSession(id) { return this.request(`/sessions/${encodeURIComponent(id)}/restore`, {}); }
+  /** @param {string} id @returns {Promise<{ok:true}>} */
+  deleteSession(id) { return this.request(`/sessions/${encodeURIComponent(id)}/delete`, { confirm: true }); }
   /** @returns {Promise<import('../server/protocol.js').SessionSummary>} */
   async createSession() { return (await this.request('/sessions', {})).session; }
   /** @param {string} id @returns {Promise<import('../server/protocol.js').SessionSnapshot>} */

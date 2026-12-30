@@ -8,6 +8,7 @@ export type CommandActions = {
   settings(): void;
   review(): void;
   browser(): void;
+  chrome(): void;
   archives(): void;
   extensions(tab: 'skills' | 'plugins'): void;
   remove(session: SessionSummary): void;
@@ -87,6 +88,7 @@ export function useCommandInput(w: Workspace, actions: CommandActions) {
     switch (name) {
       case '/new': void w.create(); break;
       case '/model': case '/settings': actions.settings(); break;
+      case '/chrome': actions.chrome(); break;
       case '/browser': actions.browser(); break;
       case '/skills': actions.extensions('skills'); break;
       case '/plugins': actions.extensions('plugins'); break;

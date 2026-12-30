@@ -161,3 +161,39 @@ test('Read-only mode returns a denied write to model without creating a file', a
   await runTurn({ workspace, home: join(workspace, '.kraken-coder'), session: 'deny', provider, config: { ...defaults, approval: 'read-only' } }, 'write');
   await assert.rejects(readFile(join(workspace, 'no.txt')), /ENOENT/);
 });
+
+test('measured usage at the threshold triggers compaction before tool continuation and after reopening a session', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'kraken-measured-')), home = join(workspace, '.kraken-coder');
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await writeFile(join(workspace, 'report.txt'), 'checks passed\n'.repeat(400));
+  const config = { ...defaults, contextWindowTokens: 32_000, contextCompactRatio: 0.75 };
+  const usage = { inputTokens: 23_000, outputTokens: 1000, totalTokens: 24_000 };
+  let step = 0;
+  const provider: Provider = { name: 'measured-window', async complete(messages) {
+    validateHistory(messages);
+    assert.ok(JSON.stringify(messages).length < 24_000 * 4);
+    switch (++step) {
+      case 1: return { usage, content: '', toolCalls: [{ name: 'read_file', id: 'read', arguments: '{"path":"report.txt"}' }] };
+      case 2:
+        assert.ok(JSON.parse(messages.at(-1)!.content).compacted);
+        return { content: '', usage: { inputTokens: 5000, outputTokens: 25, totalTokens: 5025 },
+          toolCalls: [{ name: 'list_files', id: 'ls', arguments: '{}' }] };
+      case 3:
+        assert.ok(JSON.parse(messages.find(m => m.toolCallId === 'read')!.content).compacted);
+        return { usage, content: 'Read the report.' };
+      case 4:
+        assert.equal(messages.at(-1)!.content, 'Continue.');
+        assert.ok(!messages.some(m => m.role === 'tool'));
+        return { usage, content: 'Done.' };
+      default: throw new Error('Unexpected extra model call');
+    }
+  } };
+  const options = { workspace, home, session: 'measured', provider, config };
+  await runTurn(options, 'Check report.txt.');
+  await runTurn(options, 'Continue.');
+  const events = readSession(home, options.session).map(row => row.event);
+  assert.equal(events.filter(e => e.type === 'context.trimmed').length, 2);
+  assert.equal(step, 4);
+  const receipt = events.find(e => (e.message as Message)?.toolCallId === 'read')!.message as Message;
+  assert.equal(JSON.parse(receipt.content).compacted, undefined);
+});

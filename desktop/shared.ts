@@ -1,3 +1,4 @@
+import type { ReasoningEffort } from '../src/config.js'
 import type { ServerFrame, SessionSummary, TurnState, PendingInput, ExtensionInventory, QuestionAnswer } from '../src/server/protocol.js'
 export type { ServerFrame, SessionSummary, TurnState, PendingInput, ExtensionInventory }
 export type ExtensionKind = 'skill' | 'plugin'
@@ -9,6 +10,10 @@ export type DesktopExtensions = ExtensionInventory & { sources: ExtensionSource[
 export type Settings = {
   provider: 'demo' | 'compatible' | 'responses'
   model: string
+  reasoningEffort: ReasoningEffort
+  contextWindowTokens: number | null
+  contextChars: number
+  contextCompactRatio: number
   baseUrl: string
   approval: 'ask' | 'read-only' | 'auto-review' | 'workspace-write' | 'full-auto'
   allowShell: boolean
@@ -17,6 +22,8 @@ export type Project = { workspaceId: string; name: string; path: string; lastSes
 export type Target = { workspaceId: string; sessionId: string }
 export type Activity = { sessionId: string; running: boolean; approvals: number; questions?: number; jobs: number; inputs: number; wakePending: boolean }
 export type ActivityMap = Record<string, Activity[]>
+export type ChromeControl = { action: 'open' | 'focus' | 'close' | 'status' }
+export type ChromeState = { open: boolean }
 export type BrowserState = {
   url: string; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string; agent?: string
 }
@@ -30,6 +37,7 @@ export type GoalState = {
 export type GoalAction = 'start' | 'pause' | 'resume' | 'cancel'
 export type HostEvent =
   | { type: 'goal'; target: Target; goal: GoalState }
+  | { type: 'chrome-state'; target: Target; state: ChromeState }
   | { type: 'browser-open'; target: Target }
   | { type: 'browser-state'; target: Target; state: BrowserState }
   | { type: 'activity'; activity: ActivityMap }
@@ -37,6 +45,8 @@ export type HostEvent =
   | { type: 'disconnected'; workspaceId: string; message: string }
 export type ProjectView = { project: Project; sessions: SessionSummary[]; hasKey: boolean; temporaryKey: boolean }
 export interface DesktopBridge {
+  localImage(target: Target, path: string, confirmOutside?: boolean): Promise<{ data?: string; outside?: boolean }>
+  chrome(target: Target, control: ChromeControl): Promise<ChromeState>
   browser(target: Target, control: BrowserControl): Promise<BrowserState>
   bootstrap(): Promise<{ projects: Project[]; activity: ActivityMap }>
   chooseProject(): Promise<ProjectView | null>

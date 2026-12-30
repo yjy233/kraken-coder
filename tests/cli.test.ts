@@ -27,9 +27,13 @@ test('doctor only reports key presence; init preserves existing configuration', 
   const root = await mkdtemp(join(tmpdir(), 'kraken-config-')); t.after(() => rm(root, { recursive: true, force: true }));
   const args = ['--cwd', root]; await cli(['init', ...args]);
   const file = join(root, '.kraken-coder/config.json');
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).maxSteps, 2000);
   await writeFile(file, JSON.stringify({ ...defaults, maxSteps: 7 })); await cli(['init', ...args]);
   assert.equal(JSON.parse(await readFile(file, 'utf8')).maxSteps, 7);
   const result = await cli(['doctor', ...args, '--provider', 'compatible', '--base-url', 'http://127.0.0.1:1/v1', '--model', 'fixture'], { KRAKEN_API_KEY: 'never-print-this-key' });
+  assert.equal(JSON.parse(result.stdout).config.maxSteps, 7);
+  const override = await cli(['doctor', ...args, '--provider', 'demo', '--max-steps', '2000']);
+  assert.equal(JSON.parse(override.stdout).config.maxSteps, 2000);
   assert.equal(JSON.parse(result.stdout).apiKeyConfigured, true); assert.doesNotMatch(result.stdout + result.stderr, /never-print/);
 });
 test('CLI rejects bad stages, unknown flags and invalid numeric limits with nonzero exit', async t => {
@@ -42,6 +46,7 @@ test('Config rejects unknown fields, zero budgets and wrong enum values', async 
   const root = await mkdtemp(join(tmpdir(), 'kraken-bad-config-')); t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, 'config.json'), '{"apiKey":"must-not-be-here"}');
   assert.throws(() => loadConfig(root, {}), /Unknown config field/);
+  assert.throws(() => validateConfig({ ...defaults, maxSteps: 2001 }), /maxSteps.*2000/);
   await writeFile(join(root, 'config.json'), '{"maxSteps":0}'); assert.throws(() => loadConfig(root, {}), /maxSteps/);
 });
 

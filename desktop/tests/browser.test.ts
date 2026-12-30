@@ -18,7 +18,7 @@ test('browser accepts only bounded actions, HTTP(S) destinations and snapshot re
   }
 })
 
-test('browser requires manual consent under automatic policies and cannot run in read-only mode', async () => {
+test('only full-auto bypasses side browser approval and read-only cannot run it', async () => {
   for (const policy of ['ask', 'full-auto', 'auto-review', 'workspace-write', 'read-only'] as const) {
     const requests: BrowserRequest[] = []
     let accept = false, approvals = 0
@@ -39,11 +39,11 @@ test('browser requires manual consent under automatic policies and cannot run in
     }))
     const call = { id: 'action', name: 'browser', arguments: JSON.stringify({ action: 'navigate', url: 'https://example.com' }) }
     const run = async () => JSON.parse((await registry.execute(call, new AbortController().signal)).content)
-    assert.equal((await run()).ok, false)
-    assert.ok(requests.every(r => r.inspect))
+    assert.equal((await run()).ok, policy === 'full-auto')
+    if (policy !== 'full-auto') assert.ok(requests.every(r => r.inspect))
     accept = true
     assert.equal((await run()).ok, policy !== 'read-only')
-    assert.equal(approvals, policy === 'read-only' ? 0 : 2)
+    assert.equal(approvals, policy === 'read-only' || policy === 'full-auto' ? 0 : 2)
     if (policy === 'read-only') assert.deepEqual(requests, [])
     else assert.deepEqual(requests.at(-1), { inspect: false, page: 'current-page', command: { action: 'navigate', url: 'https://example.com/' } })
   }

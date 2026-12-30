@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Archive, ArrowUp, Check, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
+  Archive, ArrowUp, Check, AppWindow, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
   Globe, Keyboard, Layers3, ListEnd, LoaderCircle, MessageCircle, Monitor, PanelLeft, PanelRight,
   Plus, Puzzle, RotateCw, Search, Settings2, ShieldCheck, Slash, Sparkles, Square, SquarePen, Terminal, Workflow, X,
 } from 'lucide-react';
@@ -9,6 +9,7 @@ import type { Activity, Project, SessionSummary } from '../shared.js';
 import { useWorkspace, type Workspace } from './useWorkspace.js';
 import { projectTimeline } from './session.js';
 import { Inspector, Transcript } from './Conversation.js';
+import { ContextUsage, efforts } from './ContextUsage.js';
 import { Dialog, permissions, SettingsDialog } from './Settings.js';
 import { Browser } from './Browser.js';
 import { useCommandInput, type CommandActions } from './CommandInput.js';
@@ -164,7 +165,9 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
       <div className="compose-actions">
         {!w.draft && <button className="slash-trigger" onClick={() => fill('/')} aria-label="斜杠命令" title="查看命令  /"><Slash /></button>}
         <button onClick={settings} title="选择模型" className="model">
-          {demo ? <Terminal /> : <Sparkles />}<span className="ellipsis">{demo ? '离线 Demo' : config.model}</span><ChevronDown />
+          {demo ? <Terminal /> : <Sparkles />}<span className="ellipsis">{demo ? '离线 Demo' : config.model}</span>
+          {!demo && config.reasoningEffort !== 'auto' && <span className="effort-value">{efforts[config.reasoningEffort]}</span>}
+          <ChevronDown />
         </button>
         <button onClick={settings} title="工具权限" className="policy"><ShieldCheck /><span>{permissions[config.approval]}</span><ChevronDown /></button>
         <button className="extensions-trigger" title="技能与插件  $" aria-label="技能与插件" aria-haspopup="dialog"
@@ -195,13 +198,34 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
         <button onClick={() => fill('审查当前改动，指出可能引入的错误和缺少的测试。')}><Search />审查改动</button>
       </>}
     </div> : <div className="compose-foot">
-      {running ? 'Enter 调整当前任务  ·  ⌘ Enter 排到下一轮' : demo ? '离线 Demo 仅支持预设指令' : 'Shift + Enter 换行'}
+      <span>{running ? 'Enter 调整当前任务  ·  ⌘ Enter 排到下一轮' : demo ? '离线 Demo 仅支持预设指令' : 'Shift + Enter 换行'}</span>
+      {!demo && <ContextUsage config={config} events={current.events} open={settings} />}
     </div>}
   </div>;
 }
 
 function App() {
   const w = useWorkspace();
+  const [chromeSession, setChromeSession] = useState<string>();
+  const chromeOpen = !!w.key && w.key === chromeSession;
+  const chromeDisabled = !w.current || w.opening || w.offline || w.busy.includes('chrome');
+  function chrome(close = false) {
+    void w.act('chrome', target => window.kraken.chrome(target, { action: close ? 'close' : chromeOpen ? 'focus' : 'open' }));
+  }
+  useEffect(() => {
+    const target = w.target;
+    if (!target || w.offline || !w.current) return;
+    let current = true;
+    const off = window.kraken.onHostEvent(event => {
+      if (event.type !== 'chrome-state' || event.target.workspaceId !== target.workspaceId || event.target.sessionId !== target.sessionId) return;
+      current = false;
+      setChromeSession(event.state.open ? w.key : undefined);
+    });
+    void window.kraken.chrome(target, { action: 'status' }).then(state => {
+      if (current) setChromeSession(state.open ? w.key : undefined);
+    }).catch(() => {});
+    return () => { current = false; off(); };
+  }, [w.key, w.offline, !!w.current]);
   const [sidebar, setSidebar] = useState(true);
   const [pane, setPane] = useState<'review' | 'browser' | null>(null);
   const [deleting, setDeleting] = useState<SessionSummary>();
@@ -261,6 +285,11 @@ function App() {
           <button className="icon" aria-label="项目设置" title="项目设置  ⌘," onClick={settings}><Settings2 /></button>
           <button className="icon" aria-label="浏览器" title="浏览器" aria-pressed={browsing} disabled={!w.target}
             onClick={() => setPane(browsing ? null : 'browser')}><Globe /></button>
+          <button className={'icon chrome-toggle' + (chromeOpen ? ' active' : '')} aria-label="外部 Chrome"
+            title={chromeOpen ? '切换到外部 Chrome' : '打开独立的外部 Chrome 窗口'} aria-pressed={chromeOpen}
+            disabled={chromeDisabled} onClick={() => chrome()}><AppWindow /></button>
+          {chromeOpen && <button className="icon chrome-close" aria-label="关闭外部 Chrome" title="关闭本会话的 Chrome 窗口"
+            disabled={chromeDisabled} onClick={() => chrome(true)}><X /></button>}
           <button className="icon" aria-label="变更审阅" title="变更审阅  ⌘J" aria-pressed={inspecting} onClick={toggleReview}><PanelRight /></button>
         </> : <strong>Kraken</strong>}
       </header>
@@ -268,7 +297,7 @@ function App() {
       {!project && !w.opening ? <Welcome workspace={w} /> : w.current && project ? <div className={'workspace' + (empty ? ' empty' : '')}>
         {!empty && <Transcript key={w.key} workspace={w} timeline={timeline} />}
         <Composer key={w.key} workspace={w} empty={empty} modal={modal} close={close} actions={{
-          settings, review: () => setPane('review'), browser: () => setPane('browser'), archives: () => show('archives'),
+          settings, review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
           remove: askDelete, extensions: show, help: () => show('help'),
         }} />
       </div> : <div className="loading">{w.opening || w.target && !w.offline ? <LoaderCircle className="spin" /> :

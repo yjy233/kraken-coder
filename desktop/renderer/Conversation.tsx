@@ -3,16 +3,19 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   ArrowDown, Check, ChevronRight, CircleAlert, CircleDashed, Copy, FileCode2, FileText,
-  FolderSearch, Globe, ListChecks, MessageCircleQuestion, Target, LoaderCircle, PencilLine, Search, TerminalSquare, Wrench, X,
+  FolderSearch, Globe, Image as ImageIcon, ListChecks, MessageCircleQuestion, Target, LoaderCircle, PencilLine, Search, TerminalSquare, Wrench, X,
 } from 'lucide-react';
 import { pretty, type Item, type Timeline, type ToolItem } from './session.js';
 import type { Workspace } from './useWorkspace.js';
 import type { SessionSnapshot } from '../../src/server/protocol.js';
 import { AgentCard } from './AgentCard.js';
+import { CanvasCard, CanvasFence, safeMarkdown } from './CanvasCard.js';
+import { ChatImage, ImageTarget, MarkdownImage, markdownUrl } from './ChatImage.js';
+import { parseCanvas } from '../../src/client/canvas.js';
 
 const toolLabels: Record<string, string> = {
   hook: '运行插件 Hook', mcp_list_tools: '列出 MCP 工具', mcp_call_tool: '调用 MCP 工具',
-  ask_user_question: '向你提问', goal_report: '更新目标进度', browser: '操作浏览器',
+  ask_user_question: '向你提问', goal_report: '更新目标进度', browser: '操作浏览器', chrome: '操作外部 Chrome', render_canvas: '渲染画布', show_image: '查看图片',
   apply_patch: '应用补丁', read_file: '读取文件', search: '搜索代码', list_files: '查看文件列表',
   update_plan: '更新计划', read_skill: '读取技能', project_instructions: '读取项目指令',
   shell: '运行命令', cancel_job: '停止后台任务', wait_job: '查看后台任务',
@@ -21,7 +24,7 @@ const toolLabels: Record<string, string> = {
 };
 const toolIcons = new Map([
   ['apply_patch', PencilLine], ['read_file', FileText], ['search', Search], ['list_files', FolderSearch],
-  ['ask_user_question', MessageCircleQuestion], ['goal_report', Target], ['browser', Globe], ['shell', TerminalSquare], ['update_plan', ListChecks],
+  ['ask_user_question', MessageCircleQuestion], ['goal_report', Target], ['browser', Globe], ['chrome', Globe], ['render_canvas', FileCode2], ['show_image', ImageIcon], ['shell', TerminalSquare], ['update_plan', ListChecks],
 ]);
 const jobStatus = {
   running: '运行中', succeeded: '已完成', failed: '失败', timed_out: '超时', cancelled: '已停止', unknown: '结果未知',
@@ -39,7 +42,8 @@ function toolDescription(item: ToolItem) {
     }
     if (item.name === 'mcp_list_tools' || item.name === 'mcp_call_tool') return [args.server, args.tool].filter(Boolean).join(' · ');
     if (item.name === 'goal_report') return String(args.reason ?? '');
-    if (item.name === 'browser') {
+    if (item.name === 'render_canvas') return String(args.title ?? '');
+    if (item.name === 'browser' || item.name === 'chrome') {
       const label = ({ navigate: '打开网页', snapshot: '读取页面', fill: '填写文本', click: '点击控件', scroll: '滚动页面' } as Record<string, string>)[args.action];
       return label ?? '';
     }
@@ -97,10 +101,9 @@ function demoResult(text: string) {
 const Answer = memo(function Answer({ text, live, demo }: { text: string; live?: boolean; demo?: boolean }) {
   const result = demo && demoResult(text);
   return <article className="answer">
-    {result || <Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
-      a: ({ children, href }) => <span className="link" title={href}>{children}{href && <span className="link-url"> ({href})</span>}</span>,
-      img: ({ alt }) => <span>{alt}</span>,
-    }}>{text}</Markdown>}
+    {result || <Markdown remarkPlugins={[remarkGfm]} skipHtml
+      urlTransform={live ? undefined : markdownUrl}
+      components={live ? safeMarkdown : { ...safeMarkdown, pre: CanvasFence, img: MarkdownImage }}>{text}</Markdown>}
     {!live && <CopyText text={text} />}
   </article>;
 });
@@ -108,8 +111,24 @@ const Answer = memo(function Answer({ text, live, demo }: { text: string; live?:
 function Row({ item, demo, workspace }: { item: Item; demo: boolean; workspace: Workspace }) {
   switch (item.kind) {
     case 'agents': return <AgentCard run={item} workspace={workspace} />;
-    case 'tool': return <Tool item={item} />;
-    case 'user': return <div className="user-message">{item.text}</div>;
+    case 'tool': {
+      if (item.name === 'show_image' && item.status === 'success' && item.result) {
+        try {
+          const { path, title } = JSON.parse(item.result).result;
+          if (typeof path === 'string') return <ChatImage key={path} path={path} label={typeof title === 'string' ? title : undefined} />;
+        } catch { /* A malformed receipt remains inspectable as a normal tool call. */ }
+      }
+      if (item.name === 'render_canvas' && item.status === 'success' && item.result) {
+        const card = parseCanvas(item.args);
+        if (card) return <CanvasCard {...card} />;
+      }
+      return <Tool item={item} />;
+    }
+    case 'compact': return <details className="reason compact-note"><summary><ChevronRight className="caret" />
+      已自动压缩上下文{item.count > 1 && ' · 本轮 ' + item.count + ' 次'}</summary><div>{item.text}</div></details>;
+    case 'user': return <div className="user-message">{item.text.includes('![')
+      ? <Markdown urlTransform={markdownUrl} components={{ ...safeMarkdown, img: MarkdownImage }}>{item.text}</Markdown>
+      : item.text}</div>;
     case 'assistant': return <Answer text={item.text} demo={demo} />;
     case 'reasoning':
     case 'receipt': return <details className="reason"><summary><ChevronRight className="caret" />
@@ -133,7 +152,14 @@ export function Transcript({ workspace: w, timeline }: { workspace: Workspace; t
   useLayoutEffect(() => {
     if (follow.current || timeline.items.at(-1)?.kind === 'user') bottom();
   }, [current, timeline.items]);
-  return <div className="transcript">
+  useLayoutEffect(() => {
+    const content = scroll.current?.firstElementChild;
+    if (!content) return;
+    const resize = new ResizeObserver(() => { if (follow.current) bottom(); });
+    resize.observe(content);
+    return () => resize.disconnect();
+  }, []);
+  return <ImageTarget.Provider value={w.target}><div className="transcript">
     <div className="scroll" ref={scroll} onScroll={e => {
       const el = e.currentTarget;
       follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
@@ -152,7 +178,7 @@ export function Transcript({ workspace: w, timeline }: { workspace: Workspace; t
       </div>
     </div>
     {jump && <button className="icon jump" onClick={bottom} aria-label="滚动到底部"><ArrowDown /></button>}
-  </div>;
+  </div></ImageTarget.Provider>;
 }
 
 function Preview({ preview }: { preview: string }) {

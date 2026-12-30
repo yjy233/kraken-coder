@@ -4,12 +4,16 @@ import {
   renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { defaults as runtime, validateConfig } from '../src/config.js'
 import { apiUrl } from '../src/providers/http.js'
 import { validateModelId } from '../src/providers/profiles.js'
 import { directoryIdentity, validateGrants, type ExtensionGrant } from './extension-grants.js'
 import type { Project, Settings } from './shared.js'
 
-const defaults: Settings = { provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false }
+const defaults: Settings = {
+  provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false,
+  reasoningEffort: 'auto', contextWindowTokens: null, contextChars: runtime.contextChars, contextCompactRatio: runtime.contextCompactRatio,
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const validSession = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id)
 
@@ -25,12 +29,13 @@ export function validateEndpoint(input: unknown): string {
   }
 }
 
-/** Accept the same five non-secret fields from IPC and from disk. Never spread caller data into the registry. */
+/** Older project records omit effort and window settings. Never spread caller data into the registry. */
 export function validateSettings(input: unknown): Settings {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
       Object.keys(input).some(key => !Object.hasOwn(defaults, key)) ||
-      Object.keys(defaults).some(key => !Object.hasOwn(input, key))) throw new Error('项目设置字段无效')
-  const { provider, model, baseUrl, approval, allowShell } = input as Settings
+      ['provider', 'model', 'baseUrl', 'approval', 'allowShell'].some(key => !Object.hasOwn(input, key))) throw new Error('项目设置字段无效')
+  const { provider, model, baseUrl, approval, allowShell, reasoningEffort = 'auto',
+    contextWindowTokens = null, contextChars = runtime.contextChars, contextCompactRatio = runtime.contextCompactRatio } = input as Settings
   if (!['demo', 'compatible', 'responses'].includes(provider) ||
       !['read-only', 'ask', 'auto-review', 'workspace-write', 'full-auto'].includes(approval) ||
       typeof allowShell !== 'boolean' || typeof model !== 'string' || typeof baseUrl !== 'string') {
@@ -38,7 +43,8 @@ export function validateSettings(input: unknown): Settings {
   }
   if (provider !== 'demo' || model) validateModelId(model)
   const endpoint = provider === 'demo' && !baseUrl ? '' : validateEndpoint(baseUrl)
-  return { provider, model, baseUrl: endpoint, approval, allowShell }
+  validateConfig({ ...runtime, reasoningEffort, contextWindowTokens, contextChars, contextCompactRatio })
+  return { provider, model, baseUrl: endpoint, approval, allowShell, reasoningEffort, contextWindowTokens, contextChars, contextCompactRatio }
 }
 
 type Entry = Omit<Project, 'name'> & { identity: string; hidden?: boolean; extensions?: ExtensionGrant[] }

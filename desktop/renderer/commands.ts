@@ -7,6 +7,7 @@ const local = [
   ['/settings', '打开项目设置'],
   ['/skills', '查看技能，插入对话或添加本地技能'],
   ['/plugins', '管理本地插件、Hooks 和 MCP'],
+  ['/chrome', '打开或切换到本会话独立的外部 Chrome 窗口'],
   ['/browser', '打开侧边浏览器'],
   ['/review', '查看变更和审批'],
   ['/stop', '停止当前任务，保留目标进度'],
@@ -19,6 +20,8 @@ const local = [
   ['/help', '查看全部命令'],
 ] as const;
 const demoCommands = [
+  ['/image', '预览一张项目图片，例如 /image logo.png'],
+  ['/canvas', '预览一张 Canvas 图表卡片'],
   ['/agents', '并行执行只读子任务'],
   ['/ask', '体验单选、多选和文字回答'],
   ['/files', '列出项目文件'],
@@ -53,7 +56,7 @@ export function suggestions(text: string, demo: boolean) {
 }
 
 export function completion(name: string) {
-  return ['/goal', '/read', '/search', '/skill'].includes(name) ? name + ' ' : name;
+  return ['/goal', '/image', '/read', '/search', '/skill'].includes(name) ? name + ' ' : name;
 }
 
 /** Use the same left boundary as prepareSkillMessage. Never complete escaped or embedded dollars. */

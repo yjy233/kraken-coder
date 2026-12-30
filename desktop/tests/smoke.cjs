@@ -114,9 +114,14 @@ async function smoke() {
   console.log('PASS: isolated desktop, IPC, session restore, shell, rejection, patch, two agents and seven durable receipts')
   await require('./commands.cjs')({ run, present, click, until, send, capture })
   await require('./questions.cjs')({ run, present, click, until, text, send, capture, idle, win })
+  await require('./canvas.cjs')({ run, present, click, until, text, send, capture, idle, win })
+  await require('./images.cjs')({ project, run, present, click, until, text, send, capture, idle, win })
   await require('./live-agents.cjs')({ run, present, click, until, text, send, capture, project })
   await idle()
   await require('./live-browser.cjs')({ run, present, click, until, text, send, capture })
+  await idle()
+  await require('./live-chrome.cjs')({ run, present, click, until, text, send, capture, idle })
+  await require('./live-context.cjs')({ run, present, click, until, text, send, capture, idle, win })
   await require('./extensions.cjs')({ root, win, run, present, click, until, text, send, capture, idle })
 }
 app.on('web-contents-created', (_, contents) => {

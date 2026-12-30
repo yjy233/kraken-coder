@@ -149,7 +149,7 @@ export class SideBrowser {
         await wc.loadURL(command.url)
         active.throwIfAborted()
         if (new URL(wc.getURL()).origin !== new URL(command.url).origin) {
-          return { redirected: true, message: 'Redirected to a different origin. Use snapshot to inspect with approval.' }
+          return { redirected: true, message: 'Redirected to a different origin. Use snapshot to inspect the destination.' }
         }
       }
       const action = command.action === 'navigate' ? { action: 'snapshot' } : command

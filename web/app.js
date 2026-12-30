@@ -1,3 +1,5 @@
+import { classifyImage } from '/images.js';
+import { parseCanvas, canvasImage } from '/canvas.js';
 import { AgentClient } from '/client.js';
 import { projectAgents, visibleItem, busyAgent, agentLabels } from '/agents.js';
 
@@ -79,7 +81,7 @@ function configure(info) {
     button.querySelector('strong').textContent = prompts[i][1];
     button.querySelector('.suggestion-detail').textContent = prompts[i][2];
   });
-  if (info.provider === 'demo') text('composer-caption', '离线 Demo 可用 /ask、/agents、/files、/read 或 /search。');
+  if (info.provider === 'demo') text('composer-caption', '离线 Demo 可用 /image 路径、/canvas、/ask、/agents、/files、/read 或 /search。');
   $('composer-caption').hidden = info.provider !== 'demo';
 }
 function renderSessions() {
@@ -101,13 +103,106 @@ function renderSessions() {
       }
     }
     button.addEventListener('click', () => { void selectSession(session.id); closeMobileNav(); });
-    list.append(button);
+    const row = node('div', 'session-row');
+    const more = node('button', 'icon-button session-more', '•••');
+    more.type = 'button';
+    more.setAttribute('aria-haspopup', 'dialog');
+    more.setAttribute('aria-label', '会话操作 · ' + button.title);
+    const busy = session.id === state.selectedId && (isRunning() || state.inputs.length ||
+      state.jobs.some(job => job.status === 'running' || job.wake_pending));
+    more.disabled = !state.connected || !!busy;
+    more.title = busy ? '请先完成任务并处理待发消息' : '会话操作';
+    more.addEventListener('click', () => openSessionActions(session));
+    row.append(button, more);
+    list.append(row);
   }
   text('session-title', state.sessions.find(s => s.id === state.selectedId)?.title || '新任务');
   text('current-session-id', state.selectedId || '尚未建立会话');
   $('copy-session-id').disabled = !state.selectedId;
 }
+let managedSession, sessionChanging = false, archiveLoad = 0, listVersion = 0;
+const sessionDialog = $('session-dialog'), archivesDialog = $('archives-dialog');
+function openSessionActions(session, deleting = false) {
+  if (sessionChanging) return;
+  managedSession = session;
+  text('manage-title', deleting ? '永久删除会话？' : '会话操作');
+  const title = session.title || '新任务';
+  text('manage-description', deleting
+    ? `将永久删除「${title}」的会话记录和子任务历史，无法恢复。项目文件会保留。`
+    : `「${title}」归档后可在“已归档会话”中恢复。`);
+  text('manage-error', '');
+  $('archive-session').hidden = $('remove-session').hidden = deleting;
+  $('confirm-delete').hidden = $('cancel-delete').hidden = !deleting;
+  if (!sessionDialog.open) sessionDialog.showModal();
+  $(deleting ? 'cancel-delete' : 'archive-session').focus();
+}
+async function openArchives() {
+  const version = ++archiveLoad;
+  if (!archivesDialog.open) archivesDialog.showModal();
+  const list = $('archive-list');
+  list.replaceChildren(node('p', 'settings-description', '正在加载…'));
+  text('archives-error', '');
+  try {
+    const sessions = await state.client.archives();
+    if (!archivesDialog.open || version !== archiveLoad) return;
+    list.replaceChildren();
+    if (!sessions.length) list.append(node('p', 'settings-description', '当前项目还没有已归档会话。'));
+    for (const session of sessions) {
+      const row = node('div', 'archive-row');
+      const title = node('span', '', session.title || '新任务');
+      title.title = title.textContent;
+      const restore = node('button', 'restore-session', '恢复');
+      const remove = node('button', 'delete-archive', '删除…');
+      restore.addEventListener('click', () => void changeSession(session, 'restoreSession'));
+      remove.addEventListener('click', () => openSessionActions(session, true));
+      row.append($('session-icon').content.cloneNode(true), title, restore, remove);
+      list.append(row);
+    }
+  } catch (error) {
+    if (version !== archiveLoad) return;
+    list.replaceChildren();
+    text('archives-error', errorText(error));
+  }
+}
+async function changeSession(session, action) {
+  if (sessionChanging || !session) return;
+  sessionChanging = true;
+  const dialog = sessionDialog.open ? sessionDialog : archivesDialog;
+  const errorId = dialog === sessionDialog ? 'manage-error' : 'archives-error';
+  text(errorId, '');
+  for (const button of dialog.querySelectorAll('button')) button.disabled = true;
+  try {
+    await state.client[action](session.id);
+    ++listVersion; // A list response requested before the change is now stale.
+    dialog.close();
+    if (action === 'restoreSession') {
+      mergeSession(session);
+      await selectSession(session.id);
+      closeMobileNav();
+    } else {
+      state.sessions = state.sessions.filter(item => item.id !== session.id);
+      if (state.selectedId === session.id) await selectSession(null);
+      else renderSessions();
+      if (archivesDialog.open) void openArchives();
+    }
+    void refreshSessions();
+  } catch (error) {
+    text(errorId, errorText(error));
+  } finally {
+    sessionChanging = false;
+    for (const button of dialog.querySelectorAll('button')) button.disabled = false;
+  }
+}
+for (const dialog of [archivesDialog, sessionDialog]) {
+  dialog.addEventListener('cancel', event => { if (sessionChanging) event.preventDefault(); });
+}
+$('open-archives').addEventListener('click', () => void openArchives());
+$('archive-session').addEventListener('click', () => void changeSession(managedSession, 'archiveSession'));
+$('remove-session').addEventListener('click', () => openSessionActions(managedSession, true));
+$('cancel-delete').addEventListener('click', () => sessionDialog.close());
+$('confirm-delete').addEventListener('click', () => void changeSession(managedSession, 'deleteSession'));
 function mergeSession(session) {
+  ++listVersion;
   const index = state.sessions.findIndex(item => item.id === session.id);
   if (index < 0) state.sessions.unshift(session);
   else state.sessions[index] = session;
@@ -115,10 +210,10 @@ function mergeSession(session) {
   renderSessions();
 }
 async function refreshSessions() {
-  const info = state.info;
+  const info = state.info, version = ++listVersion;
   try {
     const sessions = await state.client.sessions();
-    if (info !== state.info) return;
+    if (info !== state.info || version !== listVersion) return;
     state.sessions = sessions;
     renderSessions();
   } catch { /* The stream's connection indicator owns transport errors. */ }
@@ -142,6 +237,7 @@ function renderControls() {
   $('top-new-session').disabled = $('new-session').disabled;
   $('open-settings').disabled = !state.connected || state.settingsBusy;
   $('composer-permission').disabled = $('open-settings').disabled;
+  $('open-archives').disabled = !state.connected;
   $('open-extensions').disabled = !state.connected;
   $('open-model-picker').disabled = !state.connected || state.submitting || state.creating;
   syncAgentControls();
@@ -319,6 +415,22 @@ function renderInspector() {
   renderJobs();
   renderAgents();
   const events = currentTurnEvents();
+  const maxSteps = events.find(e => e.type === 'turn.started')?.maxSteps;
+  const usage = events.findLast(e => e.type === 'context.usage');
+  $('usage-section').hidden = !usage;
+  if (usage) {
+    const budget = usage.budget;
+    const fallback = budget.source === 'fallback';
+    const ratio = fallback ? usage.usedChars / budget.thresholdChars : usage.totalTokens / budget.windowTokens;
+    const format = n => n.toLocaleString('zh-CN');
+    text('usage-total', (usage.source === 'estimate' ? '约 ' : '') + format(usage.totalTokens)
+      + (fallback ? '' : ' / ' + format(budget.windowTokens)) + ' tokens');
+    $('usage-bar').value = Math.min(1, ratio);
+    text('usage-detail', '最近请求 · ' + (usage.source === 'api' ? '接口返回' : '本地估算')
+      + ' · 输入 ' + format(usage.inputTokens) + ' / 输出 ' + format(usage.outputTokens)
+      + ' · ' + (fallback ? '字符预算' : '窗口') + '已用 ' + (ratio * 100).toFixed(1) + '% · 压缩阈值 '
+      + (fallback ? format(budget.thresholdChars) + ' 字符' : format(budget.thresholdTokens) + ' tokens'));
+  }
   const running = isRunning();
   const waiting = state.approvals.length || state.questions.length;
   const status = state.turn?.status;
@@ -339,7 +451,7 @@ function renderInspector() {
   const timeline = [];
   for (const event of events) {
     if (event.type === 'turn.started') timeline.push([event.trigger === 'job' ? '后台命令结束，继续会话' : '任务开始', 'turn.started']);
-    if (event.type === 'model.start') timeline.push([`模型步骤 ${Number(event.step) + 1}`, 'model.start']);
+    if (event.type === 'model.start') timeline.push([`模型步骤 ${Number(event.step) + 1}` + (maxSteps ? ' / ' + maxSteps : ''), 'model.start']);
     if (event.type === 'tool.start') timeline.push([event.name, 'tool.start']);
     if (event.type === 'hook.end') timeline.push([`Hook · ${event.event}`, [event.source, event.status, event.message].filter(Boolean).join(' · ')]);
     if (event.type === 'extension.warning' || event.type === 'extension.diagnostic') timeline.push(['扩展提示', event.message]);
@@ -365,8 +477,72 @@ function renderInspector() {
     list.append(item);
   }
 }
+// Only render images after the message is complete. Preview bytes stay in the UI.
+function imageElement(path, title, markdown = false) {
+  const card = node('span', 'chat-image'), button = node('button', 'chat-image-button', '正在读取图片…');
+  const source = classifyImage(path, markdown);
+  const caption = title || source?.path?.split('/').at(-1) || source?.host || '图片';
+  button.type = 'button'; button.disabled = true;
+  card.append(button, node('span', 'chat-image-title', caption));
+  function fail(message) {
+    button.disabled = true;
+    button.textContent = message;
+  }
+  function display(src) {
+    const img = node('img');
+    img.alt = caption;
+    img.referrerPolicy = 'no-referrer';
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const follow = atBottom(transcript);
+      button.replaceChildren(img);
+      button.disabled = false;
+      button.title = '点击放大';
+      button.onclick = () => {
+        const dialog = node('dialog', 'chat-image-dialog');
+        const close = node('button', '', '关闭');
+        close.type = 'button'; close.onclick = () => dialog.close();
+        dialog.append(close, img.cloneNode(), node('span', 'chat-image-title', caption));
+        dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+        dialog.onclose = () => dialog.remove();
+        card.append(dialog); dialog.showModal();
+      };
+      if (follow) transcript.scrollTop = transcript.scrollHeight;
+    };
+    img.onerror = () => fail('图片加载失败');
+    img.src = src;
+  }
+  if (!source) fail('不支持该图片地址');
+  else if (source.kind === 'inline') display(source.url);
+  else if (source.kind === 'remote') {
+    button.disabled = false;
+    button.textContent = '加载外部图片 · ' + source.host;
+    button.title = '将向此网站发起请求，不发送登录凭据';
+    button.onclick = () => { button.disabled = true; button.textContent = '正在加载…'; display(source.url); };
+  } else {
+    void state.client.request('/images', { path: source.path }).then(result => display(result.data))
+      .catch(error => fail(errorText(error)));
+  }
+  return card;
+}
+
+// Match ![alt](path) and ![alt](<path with spaces>). Leave inline code,
+// escaped syntax, raw HTML and malformed destinations as ordinary text.
+function inlineImages(block, value) {
+  const pattern = /(?<!\\)!\[([^\]\n]{0,300})\]\((?:<([^>\n]+)>|([^\s()]+(?:\([^()\s]*\)[^\s()]*)*))(?:\s+"[^"\n]*")?\)|`[^`\n]*`/g;
+  let start = 0, count = 0;
+  const fragment = document.createDocumentFragment();
+  for (const match of value.matchAll(pattern)) {
+    if (match[1] === undefined) continue;
+    if (++count > 16) break;
+    fragment.append(value.slice(start, match.index), imageElement(match[2] || match[3], match[1], true));
+    start = match.index + match[0].length;
+  }
+  if (start) block.replaceChildren(fragment, value.slice(start));
+}
+
 // Keep existing text and code nodes attached so selections and code scrollbars survive a delta.
-function renderRichText(container, content) {
+function renderRichText(container, content, images = false) {
   const parts = content.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/g);
   let count = 0;
   for (const [index, part] of parts.entries()) {
@@ -380,6 +556,11 @@ function renderRichText(container, content) {
       if (block) block.replaceWith(next);
       else container.append(next);
       block = next;
+    }
+    if (images && !code && value.includes('![')) {
+      block.textContent = value;
+      inlineImages(block, value);
+      continue;
     }
     const target = code ? block.firstChild : block;
     const textNode = target.firstChild;
@@ -463,6 +644,18 @@ function buildItems(streamedReply) {
     if (event.type === 'turn.failed') items.push({ type: 'notice', id: index, error: true, content: `执行失败：${event.error || '未知错误'}` });
     if (event.type === 'turn.cancelled') items.push({ type: 'notice', id: index, content: '本回合已停止。你可以发送新的消息继续。' });
   }
+  for (const item of items) {
+    if (item.type !== 'tool' || item.status !== 'completed' || !item.result) continue;
+    if (item.name === 'show_image') {
+      try {
+        const { ok, result } = JSON.parse(item.result);
+        if (ok && typeof result?.path === 'string') { item.type = 'image'; item.image = result; }
+      } catch { /* Keep the original tool card if the receipt cannot be read. */ }
+    }
+    if (item.name !== 'render_canvas') continue;
+    const card = parseCanvas(item.args);
+    if (card) { item.type = 'canvas'; item.card = card; }
+  }
   return { items: items.filter(visibleItem), nextReplyId: modelStart };
 }
 function reasoningElement(item) {
@@ -523,7 +716,47 @@ function liveItems() {
   }
   return items;
 }
+function canvasElement(card) {
+  const section = node('section', 'canvas-preview');
+  const header = node('header');
+  const title = node('strong', '', card.title);
+  const mode = node('button', '', '源码');
+  const copy = node('button', '', '复制');
+  const expand = node('button', '', '放大');
+  header.append(title, node('small', '', card.language || card.format.toUpperCase()), mode, copy, expand);
+  const body = node('div', 'canvas-body');
+  const source = node('pre', 'canvas-source', card.content);
+  source.hidden = true;
+  const image = canvasImage(card);
+  if (image) {
+    const img = node('img');
+    img.alt = card.title; img.draggable = false;
+    img.onerror = () => { body.replaceChildren(node('p', '', '预览失败，请查看源码。')); };
+    img.src = image; body.append(img);
+  } else if (card.format === 'markdown') renderRichText(body, card.content);
+  else { body.append(node('pre', '', card.content)); mode.hidden = true; }
+  mode.onclick = () => { body.hidden = !body.hidden; source.hidden = !body.hidden; mode.textContent = source.hidden ? '源码' : '预览'; };
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(card.content); copy.textContent = '已复制'; }
+    catch { copy.textContent = '复制失败'; }
+    setTimeout(() => { copy.textContent = '复制'; }, 1500);
+  };
+  expand.onclick = () => {
+    if (section.closest('dialog')) { section.closest('dialog').close(); return; }
+    const dialog = node('dialog', 'canvas-dialog');
+    const enlarged = canvasElement(card);
+    enlarged.querySelector('header button:last-child').textContent = '关闭';
+    if (body.hidden) enlarged.querySelector('header button').click();
+    dialog.append(enlarged); section.append(dialog);
+    dialog.onclose = () => dialog.remove();
+    dialog.showModal();
+  };
+  section.append(header, body, source);
+  return section;
+}
 function createRow(item) {
+  if (item.type === 'image') return imageElement(item.image.path, item.image.title);
+  if (item.type === 'canvas') return canvasElement(item.card);
   if (item.type === 'reasoning') return reasoningElement(item);
   if (item.type === 'message') return messageElement(item);
   if (item.type === 'tool') return toolElement(item);
@@ -547,10 +780,10 @@ function createRow(item) {
 }
 function updateProse(element, item, previous) {
   const prose = element.querySelector('.message-text');
-  if (item.content !== previous?.content) {
+  if (item.content !== previous?.content || (previous?.streaming && !item.streaming)) {
     const body = item.type === 'reasoning' && element.querySelector('.reasoning-body');
     const follow = body && element.open && atBottom(body);
-    renderRichText(prose, item.content);
+    renderRichText(prose, item.content, item.type === 'message' && !item.streaming);
     if (follow) body.scrollTop = body.scrollHeight;
   }
   if (item.type === 'reasoning' && (!previous || item.generating !== previous.generating)) {
@@ -766,7 +999,7 @@ function consumeFrame(frame, generation) {
     render();
   } else if (frame.type === 'jobs') {
     state.jobs = frame.jobs;
-    renderInspector();
+    renderSessions(); renderInspector();
   } else if (frame.type === 'event') {
     if (frame.event.type === 'model.delta') {
       if (frame.event.channel === 'reasoning') state.reasoningDelta += frame.event.text || '';
@@ -1004,7 +1237,7 @@ function closePanels() {
 }
 function setSettingsBusy(busy) {
   state.settingsBusy = busy;
-  for (const id of ['settings-approval', 'settings-request-timeout', 'settings-turn-timeout', 'settings-context-ratio', 'settings-context-window', 'save-settings']) $(id).disabled = busy;
+  for (const id of ['settings-approval', 'settings-effort', 'settings-request-timeout', 'settings-turn-timeout', 'settings-context-ratio', 'settings-context-window', 'save-settings']) $(id).disabled = busy;
   renderControls();
 }
 function settingsError(message = '') {
@@ -1012,6 +1245,15 @@ function settingsError(message = '') {
 }
 function describeApproval() {
   text('settings-approval-help', policyHelp[$('settings-approval').value]);
+}
+function previewContextLimit() {
+  const field = $('settings-context-window'), ratio = $('settings-context-ratio');
+  const tokens = field.valueAsNumber;
+  if (!field.validity.valid || !ratio.validity.valid) return;
+  const hint = field.value === '' ? '自动探测模型窗口，保存后从下一轮生效。'
+    : tokens === 0 ? '使用本地字符预算，压缩比例不生效。'
+    : '预计用到 ' + Math.floor(tokens * (ratio.valueAsNumber / 100)).toLocaleString('zh-CN') + ' tokens 时自动压缩。';
+  text('settings-context-budget', hint);
 }
 async function openSettings(focusApproval = false) {
   if (!state.connected || state.settingsBusy) return;
@@ -1027,6 +1269,7 @@ async function openSettings(focusApproval = false) {
       $('settings-approval-field').hidden = false;
       describeApproval();
     }
+    $('settings-effort').value = limits.reasoningEffort ?? 'auto';
     $('settings-request-timeout').value = String(Number((limits.requestTimeoutMs / 60000).toFixed(6)));
     $('settings-turn-timeout').value = String(Number((limits.turnTimeoutMs / 3600000).toFixed(6)));
     const budget = limits.contextBudget;
@@ -1037,7 +1280,7 @@ async function openSettings(focusApproval = false) {
       const format = value => value.toLocaleString('zh-CN');
       text('settings-context-budget', budget.source === 'fallback'
         ? `当前按 ${format(budget.thresholdChars)} 字符压缩。探测到窗口或手动填写后会使用比例。`
-        : `${budget.source === 'api' ? '接口返回' : '手动配置'}窗口 ${format(budget.windowTokens)} token，当前阈值约 ${format(budget.thresholdTokens)} token。`);
+        : `${budget.source === 'api' ? '接口返回' : budget.source === 'profile' ? '模型预设' : '手动配置'}窗口 ${format(budget.windowTokens)} token，当前阈值约 ${format(budget.thresholdTokens)} token。`);
     }
     configure({ ...state.info, ...limits });
   } catch (error) { settingsError(`无法加载设置：${errorText(error)}`); }
@@ -1050,6 +1293,7 @@ async function saveSettings() {
   if (!state.connected || state.settingsBusy) return;
   const client = state.client;
   const limits = {
+    reasoningEffort: $('settings-effort').value,
     requestTimeoutMs: Math.round(Number($('settings-request-timeout').value) * 60000),
     turnTimeoutMs: Math.round(Number($('settings-turn-timeout').value) * 3600000),
   };
@@ -1257,6 +1501,8 @@ $('open-settings').addEventListener('click', () => { closeMobileNav(); void open
 $('composer-permission').addEventListener('click', () => { void openSettings(true); });
 $('settings-approval').addEventListener('change', describeApproval);
 $('close-settings').addEventListener('click', () => $('settings-dialog').close());
+$('settings-context-window').addEventListener('input', previewContextLimit);
+$('settings-context-ratio').addEventListener('input', previewContextLimit);
 $('settings-form').addEventListener('submit', event => { event.preventDefault(); void saveSettings(); });
 $('cancel-turn').addEventListener('click', () => { void cancelTurn(); });
 $('copy-session-id').addEventListener('click', async () => {
