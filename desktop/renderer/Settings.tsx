@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, ChevronDown, CircleAlert, Eye, EyeOff, LoaderCircle, X } from 'lucide-react';
-import type { ProjectView, Settings } from '../shared.js';
+import { Check, ChevronDown, CircleAlert, Eye, EyeOff, Folder, Globe, LoaderCircle, X } from 'lucide-react';
+import type { KeyStatus, ModelConfig, ProjectView, Settings } from '../shared.js';
 import { OPENROUTER_DEFAULT_MODEL } from '../../src/providers/profiles.js';
 import { efforts, windows, windowLabel } from './ContextUsage.js';
 import { errorText } from './useWorkspace.js';
@@ -39,11 +39,20 @@ const providers = [
   { name: 'Responses API', provider: 'responses', url: 'https://api.openai.com/v1' },
 ] as const;
 
+function providerIndex(config: ModelConfig) {
+  if (config.provider === 'demo') return 0;
+  if (config.provider === 'responses') return 4;
+  const index = providers.findIndex(p => p.url === config.baseUrl && p.provider === 'compatible');
+  return index > 0 ? index : 3;
+}
+
 export function SettingsDialog({ view, close, saved, contextOnly }: {
   view: ProjectView; contextOnly: boolean; close: () => void; saved: (view: ProjectView) => Promise<void>;
 }) {
   const { settings: initial, workspaceId } = view.project;
   const [settings, setSettings] = useState(initial);
+  const [global, setGlobal] = useState(!!view.project.useGlobalModel);
+  const base = global ? view.globalModel ?? view.localModel : view.localModel;
   const windowField = useRef<HTMLSelectElement>(null);
   useEffect(() => { if (contextOnly) windowField.current?.focus(); }, [contextOnly]);
   const [customWindow, setCustomWindow] = useState(!!initial.contextWindowTokens && !windows.includes(initial.contextWindowTokens));
@@ -52,21 +61,45 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
   const percent = Math.round(settings.contextCompactRatio * 100);
   const windowMode = customWindow ? 'custom' : tokens === null ? 'auto' : tokens === 0 ? 'chars' : String(tokens);
 
-  const [source, setSource] = useState(() => initial.provider === 'demo' ? 0 : initial.provider === 'responses' ? 4 :
-    providers.findIndex(p => p.url === initial.baseUrl && p.provider === 'compatible') > 0
-      ? providers.findIndex(p => p.url === initial.baseUrl && p.provider === 'compatible') : 3);
+  const [source, setSource] = useState(() => providerIndex(initial));
   const [key, setKey] = useState('');
+  const [copy, setCopy] = useState(false);
   const [forget, setForget] = useState(false), [visible, setVisible] = useState(false);
   const [saving, setSaving] = useState(false), [loading, setLoading] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [error, setError] = useState('');
-  const matches = settings.provider === initial.provider && settings.baseUrl === initial.baseUrl;
-  const stored = matches && view.hasKey;
+  const sameEndpoint = settings.provider === initial.provider && settings.baseUrl === initial.baseUrl;
+  const active = global === !!view.project.useGlobalModel && sameEndpoint;
+  const canCopy = global && !view.project.useGlobalModel && sameEndpoint && view.hasKey;
+  const [lookup, setLookup] = useState<{ global: boolean; endpoint: string; status: KeyStatus }>();
+  const endpoint = settings.baseUrl.trim();
+  const status = active ? view : lookup?.global === global && lookup.endpoint === endpoint ? lookup.status : undefined;
+  const stored = status?.hasKey;
   const demo = settings.provider === 'demo';
+  const requiresKey = source === 1 || source === 2 || source === 4;
+  const changeGlobal = global && (!view.globalModel || settings.provider !== base.provider || endpoint !== base.baseUrl ||
+    settings.model.trim() !== base.model || !!key.trim() || copy || forget);
+  useEffect(() => {
+    if (active || contextOnly || demo || !endpoint) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void window.kraken.keyStatus(workspaceId, endpoint, global).then(status => {
+        if (live) setLookup({ global, endpoint, status });
+      }).catch(() => { if (live) setLookup(undefined); });
+    }, 100);
+    return () => { live = false; clearTimeout(timer); };
+  }, [workspaceId, active, contextOnly, demo, endpoint, global]);
   const catalogRequest = useRef(0);
+  function selectScope(next: boolean) {
+    if (next === global) return;
+    const config = next ? view.globalModel ?? view.localModel : view.localModel;
+    setGlobal(next);
+    setSource(providerIndex(config));
+    update(config);
+  }
   function update(changes: Partial<Settings>) {
     if (changes.baseUrl !== undefined || changes.provider !== undefined) {
-      setKey(''); setVisible(false); setForget(false);
+      setKey(''); setVisible(false); setForget(false); setCopy(false);
       invalidate();
     }
     setSettings(old => ({ ...old, ...changes }));
@@ -78,7 +111,7 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
     const request = ++catalogRequest.current;
     setLoading(true); setError('');
     try {
-      const models = await window.kraken.listModels(workspaceId, settings.baseUrl.trim(), key.trim() || undefined);
+      const models = await window.kraken.listModels(workspaceId, endpoint, key.trim() || undefined, global && !copy);
       if (request !== catalogRequest.current) return;
       setModels(models);
       if (!models.length) setError('未发现可用模型，请手动填写模型 ID。');
@@ -89,7 +122,8 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
     setSaving(true); setError('');
     try {
       const submitted = { ...settings, model: demo ? '' : settings.model.trim(), baseUrl: demo ? '' : settings.baseUrl.trim() };
-      const result = await window.kraken.saveSettings(workspaceId, submitted, forget ? '' : key.trim() || undefined);
+      const mode = !global ? 'project' : changeGlobal ? 'setGlobal' : 'global';
+      const result = await window.kraken.saveSettings(workspaceId, submitted, forget ? '' : key.trim() || undefined, mode, copy);
       await saved(result);
       close();
     } catch (error) { setError(errorText(error)); setSaving(false); }
@@ -98,13 +132,19 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
     <form onSubmit={event => { event.preventDefault(); void submit(); }}>
       <fieldset disabled={saving}>
         {!contextOnly && <div className="form-section">
+          <div className="model-scope" role="group" aria-label="模型配置范围">
+            <button type="button" data-scope="global" aria-pressed={global} onClick={() => selectScope(true)}><Globe />全局默认</button>
+            <button type="button" data-scope="project" aria-pressed={!global} onClick={() => selectScope(false)}><Folder />项目独立</button>
+          </div>
+          <p>{global ? '新项目和跟随全局的项目共用模型服务、模型 ID 和密钥。' :
+            view.globalModel ? '仅此项目使用以下模型和密钥。切回全局默认时会保留独立配置。' : '仅此项目使用。切换到「全局默认」可为新项目配置模型。'}</p>
           <label>模型服务
-            <select value={source} onChange={event => {
+            <select aria-label="模型服务" value={source} onChange={event => {
               const index = Number(event.target.value), selected = providers[index]!;
               setSource(index);
-              const same = index === 3 && initial.provider === 'compatible' || index === 4 && initial.provider === 'responses';
-              update({ provider: selected.provider, baseUrl: same ? initial.baseUrl : selected.url,
-                model: same || selected.url === initial.baseUrl ? initial.model : index === 2 ? OPENROUTER_DEFAULT_MODEL : '' });
+              const same = index === 3 && base.provider === 'compatible' || index === 4 && base.provider === 'responses';
+              update({ provider: selected.provider, baseUrl: same ? base.baseUrl : selected.url,
+                model: same || selected.url === base.baseUrl ? base.model : index === 2 ? OPENROUTER_DEFAULT_MODEL : '' });
             }}>{providers.map((p, index) => <option key={p.name} value={index}>{p.name}</option>)}</select>
           </label>
           {demo ? <p>使用 /agents 体验并行子任务，也可用 /files、/read 和 /search 浏览项目。离线模式不会调用在线模型。</p> : <>
@@ -114,21 +154,28 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
             </label>
             <label>API Key
               <span className="input-row">
-                <input type={visible ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={key} disabled={forget}
-                  required={matches && view.keyUnavailable && !forget}
-                  placeholder={stored ? '已配置，留空保留原密钥' : '输入服务商提供的密钥'}
+                <input type={visible ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={key} disabled={forget || copy}
+                  placeholder={copy ? '使用当前项目已保存的密钥' : stored ? '已配置，留空保留原密钥' : '输入服务商提供的密钥'}
                   onChange={event => { invalidate(); setKey(event.target.value); }} />
                 <button type="button" className="icon" aria-label={visible ? '隐藏密钥' : '显示密钥'} onClick={() => setVisible(v => !v)}>
                   {visible ? <EyeOff /> : <Eye />}
                 </button>
               </span>
             </label>
-            {(stored || matches && view.keyUnavailable && settings.provider === 'compatible') && <label className="checkbox">
-              <input type="checkbox" checked={forget} onChange={e => { invalidate(); setKey(''); setForget(e.target.checked); }} />
-              {view.keyUnavailable ? '清除密钥记录并使用匿名访问' : '删除已保存的密钥'}
+            {canCopy && <label className="checkbox">
+              <input type="checkbox" data-copy-project-key checked={copy} onChange={e => {
+                invalidate(); setKey(''); setForget(false); setVisible(false); setCopy(e.target.checked);
+              }} />
+              {stored ? '用当前项目的密钥替换全局密钥' : '将当前项目的密钥复制为全局密钥'}
             </label>}
-            {view.keyUnavailable && matches && !forget && <p>API Key 已失效或无法读取，请重新填写密钥。</p>}
-            {view.temporaryKey && matches && <p>系统安全存储不可用，当前密钥仅在本次运行期间有效。</p>}
+            {!copy && (stored || status?.keyUnavailable && !requiresKey) && <label className="checkbox">
+              <input type="checkbox" checked={forget} onChange={e => { invalidate(); setKey(''); setForget(e.target.checked); }} />
+              {global ? '删除全局密钥，影响所有跟随项目' : status?.keyUnavailable ? '清除密钥记录并使用匿名访问' : '删除已保存的密钥'}
+            </label>}
+            {status && !stored && !forget && !copy && !key.trim() &&
+              (requiresKey || status.keyUnavailable ? <p>此接口需要可用的 API Key，请填写密钥{canCopy ? '或勾选复制项目密钥' : ''}。</p> :
+                global && <p>此接口尚无全局密钥，留空时将匿名请求。{canCopy && '也可勾选复制当前项目的密钥。'}</p>)}
+            {status?.temporaryKey && !copy && !forget && <p>系统安全存储不可用，当前密钥仅在本次运行期间有效。</p>}
             <label>模型 ID
               <span className="input-row">
                 <input list="catalog" autoComplete="off" placeholder="输入模型 ID 或从列表选择" required
@@ -149,6 +196,7 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
           </>}
         </div>}
         <div className="form-section">
+          {!contextOnly && global && <h3 className="project-tuning">仅对当前项目生效</h3>}
           {contextOnly && <p>按项目保存，从下一轮对话生效。</p>}
           <div className="model-controls">
             {!demo && <label>推理强度
@@ -212,7 +260,9 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
         {error && <p className="warning"><CircleAlert /> {error}</p>}
         <div className="dialog-actions">
           <button className="secondary" type="button" onClick={close}>取消</button>
-          <button className="primary" type="submit" disabled={loading}>{saving ? <LoaderCircle className="spin" /> : <Check />}保存设置</button>
+          <button className="primary" type="submit" disabled={loading}>{saving ? <LoaderCircle className="spin" /> : <Check />}
+            {changeGlobal ? view.globalModel ? '更新全局默认' : '设为全局默认' : global && !view.project.useGlobalModel ? '使用全局默认' : '保存设置'}
+          </button>
         </div>
       </fieldset>
     </form>

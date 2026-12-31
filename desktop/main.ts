@@ -7,12 +7,13 @@ import { join } from 'node:path'
 import { canvasFrame, canvasPolicy } from '../src/client/canvas.js'
 import { imagePath, localImage } from '../src/tools/images.js'
 import { listChatModels } from '../src/providers/models.js'
+import { profileForBaseUrl } from '../src/providers/profiles.js'
 import { HostStore, validateEndpoint, validateSettings } from './host-store.js'
 import { checkedKey, Vault } from './vault.js'
 import { manageExtensions } from './manage-extensions.js'
 import { ProjectWorker } from './project-worker.js'
 import { Scheduler } from './scheduler.js'
-import type { Activity, ActivityMap, BrowserControl, ChromeControl, GoalState, Project, ProjectView, HostEvent, ServerFrame, Target, TurnState } from './shared.js'
+import type { Activity, ActivityMap, BrowserControl, ChromeControl, GoalState, ModelConfig, Project, ProjectView, HostEvent, ServerFrame, Target, TurnState } from './shared.js'
 
 const origin = 'kraken://app/'
 const assets: Record<string, string> = {
@@ -51,8 +52,10 @@ function onIdle(worker: ProjectWorker) {
   }, 120_000))
 }
 function serial<T>(id: string, action: () => Promise<T>): Promise<T> {
-  const last = locks.get(id)
-  const next = (last ?? Promise.resolve()).catch(() => {}).then(action)
+  // A global edit waits for outstanding operations and excludes new opens,
+  // scheduled starts and project edits until all affected workers have closed.
+  const before = id === '*' ? [...locks.values()] : [locks.get(id), locks.get('*')]
+  const next = Promise.allSettled(before).then(action)
   locks.set(id, next)
   const clear = () => { if (locks.get(id) === next) locks.delete(id) }
   next.then(clear, clear)
@@ -129,18 +132,26 @@ const delegate = {
   },
 }
 
+function needsKey(model: ModelConfig) {
+  return model.provider === 'responses' || model.provider === 'compatible' && !!profileForBaseUrl(model.baseUrl)
+}
+
+function keyHome(id: string, global: boolean) {
+  return global ? store.globalHome() : store.home(id)
+}
+
 async function connect(project: Project) {
   const { workspaceId: id, settings } = project
   const home = store.home(id)
   let entry = { key: '', temporary: false }
   if (settings.provider !== 'demo') {
-    try { entry = await vault.read(home, settings.baseUrl) }
+    try { entry = await vault.read(project.useGlobalModel ? store.globalHome() : home, settings.baseUrl) }
     catch {
       // Allow recovery without destroying inaccessible ciphertext or sending an unauthenticated request.
       if (workers.has(id)) throw new Error('无法读取凭证，请检查系统钥匙串')
       return { worker: undefined, hasKey: false, temporaryKey: false, keyUnavailable: true }
     }
-    if (!entry.key && settings.provider === 'responses') return { worker: undefined, hasKey: false, temporaryKey: false }
+    if (!entry.key && needsKey(settings)) return { worker: undefined, hasKey: false, temporaryKey: false, keyUnavailable: true }
   }
   let worker = workers.get(id)
   if (!worker) {
@@ -156,7 +167,8 @@ async function connect(project: Project) {
 
 async function view(project: Project): Promise<ProjectView> {
   const { worker, hasKey, temporaryKey, keyUnavailable } = await connect(project)
-  return { project, sessions: worker ? await worker.send('sessions') : [], hasKey, temporaryKey, keyUnavailable }
+  return { project, sessions: worker ? await worker.send('sessions') : [], hasKey, temporaryKey, keyUnavailable,
+    globalModel: store.globalModel(), localModel: store.localModel(project.workspaceId) }
 }
 
 function createScheduler() {
@@ -201,7 +213,7 @@ function detach() {
   ++windowGeneration
   for (const worker of workers.values()) for (const token of worker.tokens) release(token)
 }
-const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'retryKey', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels', 'listSchedules', 'saveSchedule', 'scheduleAction'])
+const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'retryKey', 'keyStatus', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels', 'listSchedules', 'saveSchedule', 'scheduleAction'])
 const sessionMutations = new Set(['archiveSession', 'restoreSession', 'deleteSession'])
 const sessionCommands = new Set([...sessionMutations, 'watch', 'getGoal', 'goalAction', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'answerQuestion', 'queueInput', 'removeInput', 'resumeFollowUps'])
 async function request(method: string, args: unknown[]) {
@@ -237,18 +249,26 @@ async function request(method: string, args: unknown[]) {
   if (method === 'chooseProject') {
     const result = await dialog.showOpenDialog(win!, { title: '打开本地项目', properties: ['openDirectory'] })
     if (result.canceled || !result.filePaths[0] || generation !== windowGeneration) return null
-    const project = store.add(result.filePaths[0])
-    return serial(project.workspaceId, () => view(project))
+    return serial('*', async () => {
+      if (closing || generation !== windowGeneration) return null
+      return view(store.add(result.filePaths[0]))
+    })
   }
   if (!projectCommands.has(method) && !sessionCommands.has(method)) throw new Error('未支持的操作')
   const id = checkedId(projectCommands.has(method) ? target : (target as Target)?.workspaceId)
   if (method === 'listModels') {
     const endpoint = validateEndpoint(a)
-    const key = checkedKey(b) ?? (await vault.read(store.home(id), endpoint)).key
-    store.get(id)
+    // Only the credential snapshot needs serialization. A slow catalog must not block cancellation.
+    const key = await serial(id, async () => {
+      const project = store.get(id)
+      const home = keyHome(id, c === undefined ? !!project.useGlobalModel : c === true)
+      return checkedKey(b) ?? (await vault.read(home, endpoint)).key
+    })
+    if (generation !== windowGeneration || closing) throw new Error('窗口已关闭')
+    if (!key && profileForBaseUrl(endpoint)) throw new Error('请先填写该服务的 API Key')
     return listChatModels(endpoint, key)
   }
-  return serial(id, async () => {
+  return serial(method === 'saveSettings' && c === 'setGlobal' ? '*' : id, async () => {
     if (generation !== windowGeneration || closing) throw new Error('窗口已关闭')
     const worker = workers.get(id)
     if (method === 'forgetProject') {
@@ -259,12 +279,19 @@ async function request(method: string, args: unknown[]) {
     }
     if (method === 'openRecent') return view(store.open(id))
     const project = store.get(id)
+    if (method === 'keyStatus') {
+      const endpoint = validateEndpoint(a)
+      try {
+        const entry = await vault.read(keyHome(id, b === true), endpoint)
+        return { hasKey: !!entry.key, temporaryKey: entry.temporary }
+      } catch { return { hasKey: false, temporaryKey: false, keyUnavailable: true } }
+    }
     if (method === 'listSchedules') return scheduler.list(id)
     if (method === 'saveSchedule') return scheduler.save(id, a, b)
     if (method === 'scheduleAction') return scheduler.action(id, a, b)
     if (method === 'retryKey') {
       // Retry only the current project's active endpoint, without restarting its worker.
-      const home = store.home(id), { baseUrl, provider } = project.settings
+      const home = keyHome(id, !!project.useGlobalModel), { baseUrl, provider } = project.settings
       if (provider === 'demo' || baseUrl !== a) throw new Error('项目设置已变更，请重新打开项目')
       const entry = await vault.read(home, baseUrl)
       if (!entry.key) throw new Error('请在项目设置中重新填写 API Key')
@@ -274,24 +301,42 @@ async function request(method: string, args: unknown[]) {
       return
     }
     if (method === 'saveSettings') {
-      const settings = validateSettings(a)
-      const home = store.home(id)
-      const key = checkedKey(b)
-      if (worker?.activity.length) throw new Error('请在项目任务结束并处理待发消息后再修改设置')
-      if (settings.provider === 'responses' && !(key ?? (await vault.read(home, settings.baseUrl)).key)) {
-        throw new Error('请填写 Responses API Key')
+      const mode = c === undefined ? (project.useGlobalModel ? 'global' : 'project') : c
+      if (mode !== 'global' && mode !== 'setGlobal' && mode !== 'project') throw new Error('模型配置范围无效')
+      const input = validateSettings(a)
+      const globalModel = store.globalModel()
+      if (mode === 'global' && (!globalModel || b !== undefined)) throw new Error('请先设置全局默认模型，或切换到项目独立配置')
+      const settings = mode === 'global' ? { ...input, ...globalModel } : input
+      const home = keyHome(id, mode !== 'project')
+      const affected = [...workers.values()].filter(other =>
+        other === worker || mode === 'setGlobal' && other.project.useGlobalModel)
+      const busy = affected.find(other => other.activity.length)
+      if (busy) throw new Error('请等「' + busy.project.name + '」的任务结束并处理待发消息后再修改设置')
+      let key = checkedKey(b)
+      if (args[4] === true) {
+        // Promotion is explicit and can never forward a key to an edited URL.
+        if (mode !== 'setGlobal' || key !== undefined || project.useGlobalModel || settings.provider === 'demo' ||
+            settings.provider !== project.settings.provider || settings.baseUrl !== project.settings.baseUrl) {
+          throw new Error('仅可将当前项目的密钥用于相同的模型服务和接口地址')
+        }
+        key = (await vault.read(store.home(id), settings.baseUrl)).key
+        if (!key) throw new Error('当前项目没有可复用的密钥')
       }
-      if (settings.provider !== 'demo') await vault.save(home, settings.baseUrl, key, async () => {
+      if (needsKey(settings) && key === undefined && !(await vault.read(home, settings.baseUrl)).key) {
+        throw new Error('请填写该模型服务的 API Key，或选择已配置的全局默认模型')
+      }
+      if (settings.provider !== 'demo' && mode !== 'global') await vault.save(home, settings.baseUrl, key, async () => {
         if (!win || generation !== windowGeneration || closing) return false
         const result = await dialog.showMessageBox(win, {
           type: 'warning', message: '无法加密新密钥，要移除旧密钥吗？',
-          detail: '继续会移除此项目在该接口已保存的密钥。新密钥仅本次运行有效，重启后需重新填写。取消会保留旧密钥和原设置。',
+          detail: (mode === 'setGlobal' ? '继续会移除该接口的全局密钥，影响所有跟随项目。' : '继续会移除此项目在该接口已保存的密钥。') +
+            '新密钥仅本次运行有效，重启后需重新填写。取消会保留旧密钥和原设置。',
           buttons: ['取消', '移除旧密钥并临时使用新密钥'], cancelId: 0, defaultId: 0,
         })
         return result.response === 1 && generation === windowGeneration && !closing
       })
-      await worker?.close(false)
-      return view(store.saveSettings(id, settings))
+      await Promise.all(affected.map(other => other.close(false)))
+      return view(store.saveSettings(id, settings, mode))
     }
     if (!worker) throw new Error('请打开项目设置，重新配置模型或选择离线 Demo')
     await worker.ready

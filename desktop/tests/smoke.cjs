@@ -136,6 +136,7 @@ async function smoke() {
   await require('./live-canvas-links.cjs')({ run, present, click, until, text, send, capture, idle, win })
   await require('./live-vault.cjs')({ run, present, click, until, text, send, idle, win, root })
   await require('./extensions.cjs')({ root, win, run, present, click, until, text, send, capture, idle })
+  await require('./live-global-model.cjs')({ run, present, click, until, text, send, idle, win, root })
 }
 app.on('web-contents-created', (_, contents) => {
   contents.on('console-message', info => { if (info.level === 'error') console.error(info.message) })

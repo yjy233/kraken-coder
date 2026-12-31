@@ -9,7 +9,7 @@ import { apiUrl } from '../src/providers/http.js'
 import { validateModelId } from '../src/providers/profiles.js'
 import { directoryIdentity, validateGrants, type ExtensionGrant } from './extension-grants.js'
 import { isTimestamp, validateScheduleInput } from './schedule-calendar.js'
-import type { Project, ScheduledTask, ScheduleRun, Settings } from './shared.js'
+import type { ModelConfig, ModelMode, Project, ScheduledTask, ScheduleRun, Settings } from './shared.js'
 
 const defaults: Settings = {
   provider: 'demo', model: '', baseUrl: '', approval: 'ask', allowShell: false,
@@ -74,8 +74,16 @@ function validateSchedules(input: unknown): ScheduledTask[] {
 }
 
 type Entry = Omit<Project, 'name'> & { identity: string; hidden?: boolean; extensions?: ExtensionGrant[]; schedules?: ScheduledTask[] }
-function project({ workspaceId, path, settings, lastSession }: Entry): Project {
-  return { workspaceId, path, name: basename(path), settings: { ...settings }, ...(lastSession ? { lastSession } : {}) }
+function modelConfig({ provider, model, baseUrl }: ModelConfig): ModelConfig {
+  return { provider, model, baseUrl }
+}
+
+function validateGlobalModel(input: unknown): ModelConfig {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(key => !['provider', 'model', 'baseUrl'].includes(key))) {
+    throw new Error('全局模型设置字段无效')
+  }
+  return modelConfig(validateSettings({ ...input, approval: 'ask', allowShell: false }))
 }
 
 function contains(root: string, path: string): boolean {
@@ -84,21 +92,24 @@ function contains(root: string, path: string): boolean {
 }
 const overlap = (a: string, b: string) => contains(a, b) || contains(b, a)
 
-function readRegistry(path: string): Entry[] {
+function readRegistry(path: string): { entries: Entry[]; globalModel?: ModelConfig } {
   const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (!stat) return []
+  if (!stat) return { entries: [] }
   const invalid = new Error('项目列表损坏，未覆盖原文件')
   if (!stat.isFile() || stat.nlink !== 1) throw invalid
-  let data: { version: number; projects: Entry[] }
+  let data: { version: number; projects: Entry[]; globalModel?: ModelConfig }
   try { data = JSON.parse(readFileSync(path, 'utf8')) } catch { throw invalid }
   if (data?.version !== 1 || !Array.isArray(data.projects)) throw invalid
+  const globalModel = data.globalModel === undefined ? undefined : validateGlobalModel(data.globalModel)
   const ids = new Set<string>()
   const active: string[] = []
-  return data.projects.map(item => {
+  const entries = data.projects.map(item => {
     if (!item || typeof item.workspaceId !== 'string' || !uuid.test(item.workspaceId) || ids.has(item.workspaceId) ||
         typeof item.path !== 'string' || !isAbsolute(item.path) || resolve(item.path) !== item.path || item.path.includes('\0') ||
         typeof item.identity !== 'string' || !/^\d+:\d+:-?\d+$/.test(item.identity) ||
         (item.lastSession !== undefined && !validSession(item.lastSession)) ||
+        (item.useGlobalModel !== undefined && typeof item.useGlobalModel !== 'boolean') ||
+        (item.useGlobalModel && !globalModel) ||
         (item.hidden !== undefined && typeof item.hidden !== 'boolean')) throw invalid
     ids.add(item.workspaceId)
     if (!item.hidden) {
@@ -106,10 +117,12 @@ function readRegistry(path: string): Entry[] {
       active.push(item.path)
     }
     return { workspaceId: item.workspaceId, path: item.path, identity: item.identity,
+      useGlobalModel: item.useGlobalModel || undefined,
       extensions: validateGrants(item.extensions ?? []),
       schedules: item.hidden || item.schedules === undefined ? [] : validateSchedules(item.schedules),
       settings: validateSettings(item.settings), lastSession: item.lastSession, hidden: item.hidden }
   })
+  return { entries, globalModel }
 }
 
 /** One writer in the desktop main process. No repository settings, .env files or credentials are read here. */
@@ -118,6 +131,7 @@ export class HostStore {
   private readonly rootIdentity: string
   private readonly file: string
   private entries: Entry[]
+  private defaultModel?: ModelConfig
 
   constructor(userData: string) {
     if (!isAbsolute(userData)) throw new Error('应用数据目录必须是绝对路径')
@@ -125,7 +139,9 @@ export class HostStore {
     this.rootIdentity = directoryIdentity(userData)
     this.root = realpathSync.native(userData)
     this.file = join(this.root, 'projects.json')
-    this.entries = readRegistry(this.file)
+    const { entries, globalModel } = readRegistry(this.file)
+    this.entries = entries
+    this.defaultModel = globalModel
     for (const row of this.entries) for (const grant of row.extensions ?? []) this.checkExtensionPath(grant.path)
   }
 
@@ -135,17 +151,18 @@ export class HostStore {
     }
   }
 
-  private save(entries: Entry[]): void {
+  private save(entries: Entry[], globalModel = this.defaultModel): void {
     this.checkRoot()
     const temp = this.file + '.' + randomUUID() + '.tmp'
     const fd = openSync(temp, 'wx', 0o600)
     try {
       try {
-        writeFileSync(fd, JSON.stringify({ version: 1, projects: entries }) + '\n')
+        writeFileSync(fd, JSON.stringify({ version: 1, projects: entries, globalModel }) + '\n')
         fsyncSync(fd)
       } finally { closeSync(fd) }
       renameSync(temp, this.file)
       this.entries = entries
+      this.defaultModel = globalModel
     } finally { rmSync(temp, { force: true }) }
   }
 
@@ -161,9 +178,19 @@ export class HostStore {
     return item
   }
 
+  // Resolve only when exposing a project. The registry retains the independent local model.
+  private project({ workspaceId, path, settings, lastSession, useGlobalModel }: Entry): Project {
+    return { workspaceId, path, name: basename(path), ...(lastSession ? { lastSession } : {}),
+      ...(useGlobalModel ? { useGlobalModel } : {}),
+      settings: { ...settings, ...(useGlobalModel ? this.defaultModel : {}) } }
+  }
+
+  globalModel(): ModelConfig | undefined { return this.defaultModel && modelConfig(this.defaultModel) }
+  localModel(workspaceId: string): ModelConfig { return modelConfig(this.entry(workspaceId).settings) }
+
   // Keep missing projects removable, without touching each project on application startup.
-  list(): Project[] { return this.entries.filter(row => !row.hidden).map(project) }
-  get(workspaceId: string): Project { return project(this.entry(workspaceId)) }
+  list(): Project[] { return this.entries.filter(row => !row.hidden).map(row => this.project(row)) }
+  get(workspaceId: string): Project { return this.project(this.entry(workspaceId)) }
 
   add(path: string): Project {
     if (!isAbsolute(path)) throw new Error('项目目录必须是绝对路径')
@@ -178,15 +205,24 @@ export class HostStore {
     const previous = this.entries.find(row => row.path === canonical && row.identity === identity)
     const item: Entry = previous ? { ...previous, hidden: false } : {
       workspaceId: randomUUID(), path: canonical, identity, settings: { ...defaults },
+      useGlobalModel: this.defaultModel ? true : undefined,
     }
     this.save([item, ...this.entries.filter(row => row !== previous)])
-    return project(item)
+    return this.project(item)
   }
 
   open(workspaceId: string): Project {
     const item = this.entry(workspaceId)
     if (this.entries[0] !== item) this.save([item, ...this.entries.filter(row => row !== item)])
-    return project(item)
+    return this.project(item)
+  }
+
+  globalHome(): string {
+    this.checkRoot()
+    const home = join(this.root, 'global')
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    directoryIdentity(home)
+    return home
   }
 
   home(workspaceId: string): string {
@@ -240,11 +276,16 @@ export class HostStore {
     this.save(this.entries.map(row => row === item ? { ...item, extensions } : row))
   }
 
-  saveSettings(workspaceId: string, settings: Settings): Project {
+  saveSettings(workspaceId: string, settings: Settings, mode: ModelMode = 'project'): Project {
     const item = this.entry(workspaceId)
-    const updated = { ...item, settings: validateSettings(settings) }
-    this.save(this.entries.map(row => row === item ? updated : row))
-    return project(updated)
+    if (!['project', 'global', 'setGlobal'].includes(mode)) throw new Error('模型配置方式无效')
+    if (mode === 'global' && !this.defaultModel) throw new Error('请先设置全局默认模型')
+    const validated = validateSettings(settings)
+    const globalModel = mode === 'setGlobal' ? modelConfig(validated) : this.defaultModel
+    const updated = { ...item, useGlobalModel: mode === 'project' ? undefined : true,
+      settings: mode === 'project' ? validated : { ...validated, ...modelConfig(item.settings) } }
+    this.save(this.entries.map(row => row === item ? updated : row), globalModel)
+    return this.project(updated)
   }
 
   clearLastSession(workspaceId: string, sessionId: string): void {

@@ -387,6 +387,11 @@ fieldset:has(.model-controls) .dialog-actions {
 .form-section { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .form-section + .form-section { margin-top: 19px; padding-top: 17px; border-top: 1px solid var(--line); }
 .form-section p { font-size: 12px; line-height: 1.6; margin-top: -7px; }
+.model-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 11px; background: #eef0f4; }
+.model-scope button { min-height: 33px; color: var(--muted); font-size: 13px; font-weight: 500; }
+.model-scope button[aria-pressed=true] { background: white; color: var(--ink); box-shadow: 0 1px 4px #27345118; }
+.model-scope button[aria-pressed=true] svg { color: var(--blue); }
+.project-tuning { font-size: 13px; font-weight: 600; color: var(--muted); }
 label { display: grid; gap: 6px; font-size: 13px; font-weight: 535; color: var(--text); grid-template-columns: minmax(0, 1fr); }
 label.checkbox { display: flex; align-items: center; gap: 8px; font-weight: 450; cursor: pointer; }
 input[type=checkbox] { margin: 0; width: 15px; height: 15px; accent-color: var(--blue); }

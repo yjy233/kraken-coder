@@ -137,6 +137,8 @@ test('a failed atomic replacement keeps the last committed memory state and remo
   renameSync(file, file + '.bak')
   mkdirSync(file)
   assert.throws(() => store.saveSettings(saved.workspaceId, online))
+  assert.throws(() => store.saveSettings(saved.workspaceId, online, 'setGlobal'))
+  assert.equal(store.globalModel(), undefined)
   assert.deepEqual(store.get(saved.workspaceId), saved)
   assert.equal(readdirSync(data).some(name => name.endsWith('.tmp')), false)
   rmSync(file, { recursive: true })
@@ -144,6 +146,79 @@ test('a failed atomic replacement keeps the last committed memory state and remo
   assert.deepEqual(new HostStore(data).list(), [saved])
 })
 
+test('global models propagate to followers and new projects, preserving independent settings and local overrides', t => {
+  const { directory, store, file, data } = fixture(t)
+  const a = store.add(directory('first')).workspaceId
+  const b = store.add(directory('existing')).workspaceId
+  const local = { provider: 'responses' as const, model: 'local', baseUrl: 'https://local.example.org' }
+  store.saveSettings(a, { ...defaults, ...local })
+  assert.throws(() => store.saveSettings(b, online, 'global'), /请先设置/)
+  const tuned = { ...online, approval: 'full-auto' as const, allowShell: true, reasoningEffort: 'high' as const,
+    contextWindowTokens: 1_048_576, contextCompactRatio: 0.7, contextChars: 600_000 }
+  const first = store.saveSettings(a, { ...tuned, baseUrl: 'https://API.example.com:443/v1/' }, 'setGlobal')
+  const shared = { provider: online.provider, model: online.model, baseUrl: online.baseUrl }
+  assert.equal(first.useGlobalModel, true)
+  assert.deepEqual(first.settings, tuned)
+  assert.deepEqual(store.localModel(a), local)
+  assert.deepEqual(store.globalModel(), shared)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).globalModel, shared)
+  assert.deepEqual(store.get(b).settings, defaults, 'a pre-existing project never opts in implicitly')
+  const c = store.add(directory('fresh'))
+  assert.equal(c.useGlobalModel, true)
+  assert.deepEqual(c.settings, online)
+  assert.deepEqual(store.saveSettings(b, { ...defaults, approval: 'read-only' }, 'global').settings,
+    { ...online, approval: 'read-only' })
+  const independent = store.saveSettings(c.workspaceId, { ...online, model: 'independent' }, 'project')
+  assert.equal(independent.useGlobalModel, undefined)
+  store.globalModel()!.model = 'mutation'
+  store.localModel(a).model = 'mutation'
+  first.settings.model = 'mutation'
+  assert.deepEqual(store.get(a).settings, tuned)
+  assert.deepEqual(store.localModel(a), local)
+  store.setLastSession(a, 'last')
+  const next = new HostStore(data)
+  assert.deepEqual(next.list(), store.list())
+  assert.deepEqual(next.globalModel(), shared)
+  assert.deepEqual(next.localModel(a), local)
+  next.saveSettings(b, defaults, 'setGlobal')
+  const offline = { provider: 'demo' as const, baseUrl: '', model: '' }
+  assert.deepEqual(next.open(a).settings, { ...tuned, ...offline })
+  assert.deepEqual(next.get(c.workspaceId), independent)
+  assert.deepEqual(next.saveSettings(a, { ...next.get(a).settings, ...next.localModel(a) }).settings, { ...tuned, ...local })
+  assert.deepEqual(new HostStore(data).globalModel(), offline)
+})
+
+test('global model records reject non-model fields, invalid endpoints and inconsistent follow flags', t => {
+  const { directory, store, file, data } = fixture(t)
+  const { workspaceId } = store.add(directory('repo'))
+  assert.throws(() => store.saveSettings(workspaceId, online, 'invalid' as never))
+  const registry = JSON.parse(readFileSync(file, 'utf8'))
+  const model = { provider: online.provider, model: online.model, baseUrl: online.baseUrl }
+  for (const globalModel of [null, {}, { ...model, provider: 'unknown' }, { ...model, baseUrl: 'http://example.org' },
+    { ...model, apiKey: 'test' }, { ...model, allowShell: true }, { ...model, model: '' }]) {
+    writeFileSync(file, JSON.stringify({ ...registry, globalModel }))
+    assert.throws(() => new HostStore(data))
+  }
+  for (const useGlobalModel of [true, 'false', 1]) {
+    registry.projects[0].useGlobalModel = useGlobalModel
+    writeFileSync(file, JSON.stringify(registry))
+    assert.throws(() => new HostStore(data), /损坏/)
+  }
+})
+
+test('global credential storage is private and a symlink cannot redirect it into a project', t => {
+  const { directory, store, data } = fixture(t)
+  const path = directory('project')
+  const { workspaceId } = store.add(path)
+  const global = store.globalHome()
+  assert.equal(global, join(data, 'global'))
+  assert.equal(statSync(global).mode & 0o777, 0o700)
+  assert.notEqual(global, store.home(workspaceId))
+  renameSync(global, global + '-old')
+  symlinkSync(path, global, 'dir')
+  assert.throws(() => store.globalHome())
+  assert.deepEqual(readdirSync(path), [])
+})
 
 test('legacy projects get defaults and model tuning stays scoped to a project after restart', t => {
   const { directory, data, store, file } = fixture(t)

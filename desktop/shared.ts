@@ -18,7 +18,9 @@ export type Settings = {
   approval: 'ask' | 'read-only' | 'auto-review' | 'workspace-write' | 'full-auto'
   allowShell: boolean
 }
-export type Project = { workspaceId: string; name: string; path: string; lastSession?: string; settings: Settings }
+export type ModelConfig = Pick<Settings, 'provider' | 'model' | 'baseUrl'>
+export type ModelMode = 'project' | 'global' | 'setGlobal'
+export type Project = { workspaceId: string; name: string; path: string; lastSession?: string; settings: Settings; useGlobalModel?: boolean }
 export type Target = { workspaceId: string; sessionId: string }
 export type Activity = { sessionId: string; running: boolean; approvals: number; questions?: number; jobs: number; inputs: number; wakePending: boolean }
 export type ActivityMap = Record<string, Activity[]>
@@ -59,7 +61,10 @@ export type HostEvent =
   | { type: 'activity'; activity: ActivityMap }
   | { type: 'focus'; target: Target }
   | { type: 'disconnected'; workspaceId: string; message: string }
-export type ProjectView = { project: Project; sessions: SessionSummary[]; hasKey: boolean; temporaryKey: boolean; keyUnavailable?: boolean }
+export type KeyStatus = { hasKey: boolean; temporaryKey: boolean; keyUnavailable?: boolean }
+export type ProjectView = KeyStatus & {
+  project: Project; sessions: SessionSummary[]; globalModel?: ModelConfig; localModel: ModelConfig
+}
 export interface DesktopBridge {
   localImage(target: Target, path: string, confirmOutside?: boolean): Promise<{ data?: string; outside?: boolean }>
   chrome(target: Target, control: ChromeControl): Promise<ChromeState>
@@ -97,8 +102,9 @@ export interface DesktopBridge {
   removeInput(target: Target, inputId: string): Promise<void>
   resumeFollowUps(target: Target): Promise<TurnState>
   // No key argument keeps the existing key for the same endpoint. An empty string deletes it.
-  saveSettings(workspaceId: string, settings: Settings, apiKey?: string): Promise<ProjectView>
+  saveSettings(workspaceId: string, settings: Settings, apiKey?: string, mode?: ModelMode, copyProjectKey?: boolean): Promise<ProjectView>
   retryKey(workspaceId: string, baseUrl: string): Promise<void>
-  listModels(workspaceId: string, baseUrl: string, apiKey?: string): Promise<string[]>
+  keyStatus(workspaceId: string, baseUrl: string, global: boolean): Promise<KeyStatus>
+  listModels(workspaceId: string, baseUrl: string, apiKey?: string, global?: boolean): Promise<string[]>
 }
 declare global { interface Window { kraken: DesktopBridge } }
