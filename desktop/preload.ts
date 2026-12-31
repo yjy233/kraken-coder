@@ -28,6 +28,7 @@ const api: DesktopBridge = {
   addExtension: (id, kind) => invoke('addExtension', id, kind),
   changeExtension: (workspace, id, action) => invoke('changeExtension', workspace, id, action),
   saveSettings: (id, settings, key) => invoke('saveSettings', id, settings, key),
+  retryKey: (id, baseUrl) => invoke('retryKey', id, baseUrl),
   listModels: (id, url, key) => invoke('listModels', id, url, key),
   getGoal: target => invoke('getGoal', target),
   goalAction: (target, action, objective) => invoke('goalAction', target, action, objective),

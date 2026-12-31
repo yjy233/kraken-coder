@@ -297,6 +297,11 @@ function App() {
         </> : <strong>Kraken</strong>}
       </header>
       {w.notice && <div className="notice"><CircleAlert /><span>{w.notice}</span><button className="icon" aria-label="关闭提示" onClick={() => w.setNotice('')}><X /></button></div>}
+      {w.view?.temporaryKey && <div className="notice temporary-key-notice" role="status">
+        <CircleAlert /><span>系统未能加密 API Key。密钥仅本次运行有效，重启后需重新填写。</span>
+        <button className="small" disabled={w.busy.includes('retryKey') || w.opening || w.offline || !w.current}
+          onClick={() => void w.retryKey()}>{w.busy.includes('retryKey') ? <LoaderCircle className="spin" /> : <RotateCw />}重试保存</button>
+      </div>}
       {!project && !w.opening ? <Welcome workspace={w} /> : w.current && project ? <div className={'workspace' + (empty ? ' empty' : '')}>
         {!empty && <Transcript key={w.key} workspace={w} timeline={timeline} />}
         <Composer key={w.key} workspace={w} empty={empty} modal={modal} close={close} actions={{
@@ -304,6 +309,7 @@ function App() {
           remove: askDelete, extensions: show, help: () => show('help'),
         }} />
       </div> : <div className="loading">{w.opening || w.target && !w.offline ? <LoaderCircle className="spin" /> :
+        w.view?.keyUnavailable ? <div className="row">API Key 已失效或无法读取。<button className="secondary" onClick={settings}>重新设置密钥</button></div> :
         <button className="secondary" onClick={() => project && void w.recent(project.workspaceId)}>重新打开项目</button>}</div>}
     </main>
     {inspecting && <Inspector key={w.key} workspace={w} timeline={timeline} close={() => setPane(null)} />}

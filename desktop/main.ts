@@ -138,7 +138,7 @@ async function connect(project: Project) {
     catch {
       // Allow recovery without destroying inaccessible ciphertext or sending an unauthenticated request.
       if (workers.has(id)) throw new Error('无法读取凭证，请检查系统钥匙串')
-      return { worker: undefined, hasKey: false, temporaryKey: false }
+      return { worker: undefined, hasKey: false, temporaryKey: false, keyUnavailable: true }
     }
     if (!entry.key && settings.provider === 'responses') return { worker: undefined, hasKey: false, temporaryKey: false }
   }
@@ -155,8 +155,8 @@ async function connect(project: Project) {
 }
 
 async function view(project: Project): Promise<ProjectView> {
-  const { worker, hasKey, temporaryKey } = await connect(project)
-  return { project, sessions: worker ? await worker.send('sessions') : [], hasKey, temporaryKey }
+  const { worker, hasKey, temporaryKey, keyUnavailable } = await connect(project)
+  return { project, sessions: worker ? await worker.send('sessions') : [], hasKey, temporaryKey, keyUnavailable }
 }
 
 function createScheduler() {
@@ -201,7 +201,7 @@ function detach() {
   ++windowGeneration
   for (const worker of workers.values()) for (const token of worker.tokens) release(token)
 }
-const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels', 'listSchedules', 'saveSchedule', 'scheduleAction'])
+const projectCommands = new Set(['openRecent', 'forgetProject', 'saveSettings', 'retryKey', 'sessions', 'archives', 'createSession', 'extensions', 'addExtension', 'changeExtension', 'listModels', 'listSchedules', 'saveSchedule', 'scheduleAction'])
 const sessionMutations = new Set(['archiveSession', 'restoreSession', 'deleteSession'])
 const sessionCommands = new Set([...sessionMutations, 'watch', 'getGoal', 'goalAction', 'agentAction', 'startTurn', 'cancelTurn', 'cancelJob', 'approve', 'answerQuestion', 'queueInput', 'removeInput', 'resumeFollowUps'])
 async function request(method: string, args: unknown[]) {
@@ -258,10 +258,21 @@ async function request(method: string, args: unknown[]) {
       return
     }
     if (method === 'openRecent') return view(store.open(id))
-    store.get(id)
+    const project = store.get(id)
     if (method === 'listSchedules') return scheduler.list(id)
     if (method === 'saveSchedule') return scheduler.save(id, a, b)
     if (method === 'scheduleAction') return scheduler.action(id, a, b)
+    if (method === 'retryKey') {
+      // Retry only the current project's active endpoint, without restarting its worker.
+      const home = store.home(id), { baseUrl, provider } = project.settings
+      if (provider === 'demo' || baseUrl !== a) throw new Error('项目设置已变更，请重新打开项目')
+      const entry = await vault.read(home, baseUrl)
+      if (!entry.key) throw new Error('请在项目设置中重新填写 API Key')
+      if (!entry.temporary) return
+      await vault.save(home, baseUrl, entry.key)
+      if ((await vault.read(home, baseUrl)).temporary) throw new Error('仍无法加密密钥，请检查系统安全存储后重试。')
+      return
+    }
     if (method === 'saveSettings') {
       const settings = validateSettings(a)
       const home = store.home(id)
@@ -270,7 +281,15 @@ async function request(method: string, args: unknown[]) {
       if (settings.provider === 'responses' && !(key ?? (await vault.read(home, settings.baseUrl)).key)) {
         throw new Error('请填写 Responses API Key')
       }
-      if (settings.provider !== 'demo') await vault.save(home, settings.baseUrl, key)
+      if (settings.provider !== 'demo') await vault.save(home, settings.baseUrl, key, async () => {
+        if (!win || generation !== windowGeneration || closing) return false
+        const result = await dialog.showMessageBox(win, {
+          type: 'warning', message: '无法加密新密钥，要移除旧密钥吗？',
+          detail: '继续会移除此项目在该接口已保存的密钥。新密钥仅本次运行有效，重启后需重新填写。取消会保留旧密钥和原设置。',
+          buttons: ['取消', '移除旧密钥并临时使用新密钥'], cancelId: 0, defaultId: 0,
+        })
+        return result.response === 1 && generation === windowGeneration && !closing
+      })
       await worker?.close(false)
       return view(store.saveSettings(id, settings))
     }

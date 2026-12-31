@@ -82,6 +82,7 @@ export function useWorkspace() {
     release();
     setView(next);
     setProjects(old => [project, ...old.filter(item => item.workspaceId !== workspaceId)]);
+    if (next.keyUnavailable) return;
     const wanted = requestedSession ?? project.lastSession;
     let session = sessions.find(item => item.id === wanted) ?? sessions[0];
     if (create || !session) {
@@ -172,6 +173,14 @@ export function useWorkspace() {
       }
     }
   }
+  function retryKey() {
+    if (!view?.temporaryKey) return;
+    const { project } = view;
+    return act('retryKey', async () => {
+      await api.retryKey(project.workspaceId, project.settings.baseUrl);
+      setView(old => old?.project === project ? { ...old, temporaryKey: false } : old);
+    });
+  }
   function send(followUp = false) {
     const text = draft.trim(), turn = current?.turn;
     if (!text) return;
@@ -204,7 +213,7 @@ export function useWorkspace() {
     if (view && !opening) void select({ workspaceId: view.project.workspaceId, sessionId: session.id });
   };
   return { projects, activity, view, target, current, goal, manageSession, offline, notice, opening, busy, draft, key,
-    choose, recent, create, forget, switchSession, edit, act, send, setNotice,
+    choose, recent, create, forget, switchSession, edit, act, send, setNotice, retryKey,
     saved: (next: ProjectView) => open(async () => next, target?.sessionId) };
 }
 export type Workspace = ReturnType<typeof useWorkspace>;

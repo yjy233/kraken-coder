@@ -134,6 +134,7 @@ async function smoke() {
   await require('./live-chrome.cjs')({ run, present, click, until, text, send, capture, idle })
   await require('./live-context.cjs')({ run, present, click, until, text, send, capture, idle, win })
   await require('./live-canvas-links.cjs')({ run, present, click, until, text, send, capture, idle, win })
+  await require('./live-vault.cjs')({ run, present, click, until, text, send, idle, win, root })
   await require('./extensions.cjs')({ root, win, run, present, click, until, text, send, capture, idle })
 }
 app.on('web-contents-created', (_, contents) => {

@@ -115,6 +115,7 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
             <label>API Key
               <span className="input-row">
                 <input type={visible ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={key} disabled={forget}
+                  required={matches && view.keyUnavailable && !forget}
                   placeholder={stored ? '已配置，留空保留原密钥' : '输入服务商提供的密钥'}
                   onChange={event => { invalidate(); setKey(event.target.value); }} />
                 <button type="button" className="icon" aria-label={visible ? '隐藏密钥' : '显示密钥'} onClick={() => setVisible(v => !v)}>
@@ -122,10 +123,11 @@ export function SettingsDialog({ view, close, saved, contextOnly }: {
                 </button>
               </span>
             </label>
-            {stored && <label className="checkbox">
+            {(stored || matches && view.keyUnavailable && settings.provider === 'compatible') && <label className="checkbox">
               <input type="checkbox" checked={forget} onChange={e => { invalidate(); setKey(''); setForget(e.target.checked); }} />
-              删除已保存的密钥
+              {view.keyUnavailable ? '清除密钥记录并使用匿名访问' : '删除已保存的密钥'}
             </label>}
+            {view.keyUnavailable && matches && !forget && <p>API Key 已失效或无法读取，请重新填写密钥。</p>}
             {view.temporaryKey && matches && <p>系统安全存储不可用，当前密钥仅在本次运行期间有效。</p>}
             <label>模型 ID
               <span className="input-row">

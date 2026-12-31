@@ -206,7 +206,8 @@ interface DesktopBridge {
 ## 6 · 本机数据与权限
 
 - **项目注册表与运行数据。** 主进程在应用的 `userData` 中保存项目 ID、规范目录、最近会话与非敏感偏好。每项目独立使用 `userData/workspaces/<workspaceId>/` 作为 `home`，继续使用 `sessions/` 和 `shell-jobs/`。只把视图所需的可见事件发给窗口。桌面首版不自动导入 Web / CLI 的 `.kraken-coder` 历史，也不改写已有文件。
-- **模型与密钥。** 桌面配置由用户在应用中设置，跳过所选仓库的 [环境文件和 config.json](../src/config.ts)。主进程使用 [safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage) 保护凭证，只持久化密文，安全存储不可用时允许仅本次使用。按平台和明确的服务地址绑定密钥。设置页只写入或删除密钥，不能读取已保存明文。启动时通过私有通道传入 Worker，避免进入日志、启动参数、工具环境和会话快照。
+- **模型与密钥。** 桌面配置由用户在应用中设置，跳过所选仓库的 [环境文件和 config.json](../src/config.ts)。主进程通过 [safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage) 加密凭证，按项目和规范化的服务地址隔离。设置页只能写入或删除密钥，留空保留原值。主进程通过私有通道将密钥传入 Worker，避免进入日志、启动参数、工具环境和会话快照。
+- **临时密钥。** 如果安全存储检测或实际加密失败，[Vault](../desktop/vault.ts) 仅在内存中保留新密钥，其他项目设置照常保存。若已有密文，移除前会请求确认，取消则保留原设置。系统恢复后可在聊天页点击「重试保存」，无需重输或中断任务。临时状态只在磁盘上留下一个空文件，重启后会提示重新填写，定时任务也不会自动改用匿名访问。兼容接口可在设置中显式清除记录，恢复匿名访问。
 - **配置来源。** 将环境变量读取和 `.env` 写入留给 CLI / Web 的配置适配器。桌面统一向模型目录、[上下文窗口探测](../src/context/budget.ts)、[模型调用和自动审核](../src/core/agent.ts) 注入一致的凭证来源。活动回合固定配置，新配置从下一轮生效。切换后沿用 [Provider 兼容规则](../src/session/store.ts)，不兼容的历史保留并提示切回。
 - **项目授权。** 默认 `ask`，shell 关闭。使用命令 Hook 和本地 MCP 需在项目设置中开启 shell，只读模式仍禁止执行。桌面支持切换审批策略，人工审批只对单次操作生效，显式禁用 [现有命令授权库](../src/permissions/command-rules.ts) 的自动查写，避免继承 CLI 的旧许可。项目里的指令和 Skills 不能提升权限。Worker 提供进程隔离，启用的 shell 仍有当前系统用户权限。
 - **窗口安全。** 只加载打包资源，启用沙箱与上下文隔离，关闭 Node 集成，按 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security) 限制导航和新窗口。模型回复、文件名和命令输出按不可信内容渲染。复用服务端的 `visible` 过滤，原始 Provider 数据、指令快照和已保存密钥留在受信端。
@@ -233,6 +234,7 @@ npm run desktop:package
 | --- | --- |
 | [服务测试](../tests/agent-service.test.ts)与[子任务控制测试](../tests/agent-controls.test.ts) | 无需监听端口即可运行服务，HTTP 客户端保留控制能力。覆盖跨会话寻址、旧回合、取消审批及等待期间调整任务 |
 | [Electron 实机脚本](../desktop/tests/smoke.cjs) | 使用临时配置和项目副本，替换系统选目录的返回值。验证真实主进程、预加载、项目进程、渲染器和文件读写。拒绝补丁时原文件不变，批准后计算器测试通过。项目中的 `.env` 未生效 |
+| [桌面凭证测试](../desktop/tests/live-vault.cjs) | 模拟系统报告加密可用但实际加密抛错，用本地模型接口核对临时认证、留空保留、失败后重试、取消替换及删除。使用随机测试密钥，不访问用户钥匙串 |
 | [子 Agent 实机脚本](../desktop/tests/live-agents.cjs) | 本机模拟兼容接口让子 Agent 等待。窗口发信、唤醒，再在待审批阶段停止，核对文件不变和父级收到取消报告 |
 | [扩展实机脚本](../desktop/tests/extensions.cjs) | 在隔离项目用本地模拟模型核对技能正文，运行真实 Hook 和 stdio MCP 服务，验证取消信任、审批、项目隔离、重载和停用 |
 | 打包应用复验 | 在临时用户目录启动真实 `.app`，运行 `/agents` 并检查随机文件的两处行号。退出后重开同一配置，两个子任务、三次工具调用和七条回执均能还原。另在隔离项目使用已登记的 `team-qa`，读取技能正文后停用，重开仍保留停用状态和独立技能 |

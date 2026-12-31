@@ -61,18 +61,20 @@ test('credentials are private, project and endpoint scoped, and survive a fresh 
   assert.equal((await next.read(b, endpoint)).key, 'fake-key-B')
 })
 
-test('unavailable keychain keeps replacement keys in memory only and never restores an older value', async t => {
+test('confirmed temporary replacement never restores the old value or permits anonymous requests on restart', async t => {
   const { a, b, cipher, vault } = fixture(t)
   await vault.save(a, endpoint, 'old')
   cipher.available = false
-  await vault.save(a, endpoint, 'temporary')
+  await vault.save(a, endpoint, 'temporary', async () => true)
   assert.deepEqual(await vault.read(a, endpoint), { key: 'temporary', temporary: true })
   assert.deepEqual(await vault.read(a, otherEndpoint), empty)
   assert.deepEqual(await vault.read(b, endpoint), empty)
-  assert.deepEqual(readdirSync(a), [])
-  assert.deepEqual(await new Vault(cipher).read(a, endpoint), empty)
+  assert.equal(readdirSync(a).length, 1)
+  assert.equal(statSync(join(a, readdirSync(a)[0])).size, 0)
+  await assert.rejects(new Vault(cipher).read(a, endpoint), /临时密钥已失效/)
   await vault.save(a, endpoint, '')
   assert.deepEqual(await vault.read(a, endpoint), empty)
+  assert.deepEqual(readdirSync(a), [])
   await vault.save(a, endpoint, 'another-temporary')
   cipher.available = true
   await vault.save(a, endpoint, 'stored')
@@ -93,15 +95,48 @@ test('a copied or corrupt ciphertext is never returned for another project or en
   await assert.rejects(vault.read(a, endpoint), (error: Error) => !error.message.includes('secret-from-backend'))
 })
 
-test('failed encryption preserves the committed value and later operations still work', async t => {
+test('declining a temporary replacement preserves the committed value and hides native errors', async t => {
   const { a, cipher, vault } = fixture(t)
   await vault.save(a, endpoint, 'previous')
   cipher.fail = true
-  await assert.rejects(vault.save(a, endpoint, 'replacement'), /encryption failed/)
+  await assert.rejects(vault.save(a, endpoint, 'replacement', async () => false), /已保留原密钥/)
+  await assert.rejects(vault.save(a, endpoint, 'replacement'), /已保留原密钥/)
   assert.deepEqual(await vault.read(a, endpoint), { key: 'previous', temporary: false })
   assert.equal(readdirSync(a).length, 1)
   await vault.save(a, endpoint, '')
   assert.deepEqual(await vault.read(a, endpoint), empty)
+})
+
+for (const failure of ['probe', 'encrypt', 'empty result']) {
+  test(`safeStorage ${failure} failure keeps a new key in memory and requires re-entry on restart`, async t => {
+    const { a, b, cipher, vault } = fixture(t)
+    if (failure === 'probe') cipher.isAsyncEncryptionAvailable = async () => { throw new Error('probe failed') }
+    if (failure === 'encrypt') cipher.encryptStringAsync = async value => { throw new Error('native error ' + value) }
+    if (failure === 'empty result') cipher.encryptStringAsync = async () => Buffer.alloc(0)
+    await vault.save(a, endpoint, 'first')
+    await vault.save(a, endpoint, undefined)
+    assert.deepEqual(await vault.read(a, endpoint), { key: 'first', temporary: true })
+    assert.deepEqual(await vault.read(b, endpoint), empty)
+    assert.deepEqual(await vault.read(a, otherEndpoint), empty)
+    const next = new Vault(cipher)
+    await assert.rejects(next.read(a, endpoint), /临时密钥已失效/)
+    await next.save(a, endpoint, 'second')
+    assert.deepEqual(await next.read(a, endpoint), { key: 'second', temporary: true })
+    const [marker] = readdirSync(a)
+    assert.equal(statSync(join(a, marker)).size, 0)
+    assert.equal(statSync(join(a, marker)).mode & 0o777, 0o600)
+    await next.save(a, endpoint, '')
+    assert.deepEqual(await next.read(a, endpoint), empty)
+  })
+}
+
+test('filesystem failures are not mistaken for safeStorage failures', async t => {
+  const { a, cipher, vault } = fixture(t)
+  const missing = join(a, 'missing')
+  await assert.rejects(vault.save(missing, endpoint, 'test'), { code: 'ENOENT' })
+  cipher.fail = true
+  await assert.rejects(vault.save(missing, endpoint, 'temporary'), { code: 'ENOENT' })
+  assert.deepEqual(await vault.read(missing, endpoint), empty)
 })
 
 test('an in-flight encryption cannot resurrect a key deleted afterwards', async t => {
