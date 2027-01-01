@@ -18,6 +18,7 @@ export function decodeResponse(value: unknown): ModelReply {
   if (!Array.isArray(response.output)) throw new Error('Responses output must be an array');
   const items = response.output.map(object);
   const reply: ModelReply = { content: '', toolCalls: [], responseItems: items };
+  const summaries: string[] = [];
   for (const item of items) {
     if (item.type === 'function_call') reply.toolCalls!.push({ id: string(item.call_id), name: string(item.name), arguments: string(item.arguments) });
     else if (item.type === 'message') {
@@ -27,8 +28,15 @@ export function decodeResponse(value: unknown): ModelReply {
         if (part.type === 'output_text') reply.content += string(part.text);
         else if (part.type === 'refusal') reply.content += string(part.refusal);
       }
-    } else if (item.type !== 'reasoning') throw new Error(`Unsupported Responses item: ${String(item.type)}`);
+    } else if (item.type === 'reasoning') {
+      // Only the public, provider-supplied summary is display text. The entire
+      // item stays intact in responseItems for private continuation.
+      if (Array.isArray(item.summary)) for (const part of item.summary) {
+        if (part?.type === 'summary_text' && typeof part.text === 'string' && part.text.trim()) summaries.push(part.text);
+      }
+    } else throw new Error(`Unsupported Responses item: ${String(item.type)}`);
   }
+  if (summaries.length) reply.reasoningContent = summaries.join('\n\n');
   const usage = tokenUsage(response.usage);
   if (usage) reply.usage = usage;
   validateReply(reply); return reply;
@@ -59,6 +67,9 @@ export class ResponsesProvider implements Provider {
       ].includes(String(event.type))) progress();
       if (event.type === 'response.output_item.added' && event.item && object(event.item).type === 'function_call') progress();
       if (event.type === 'response.output_text.delta') this.emit({ type: 'model.delta', text: string(event.delta) });
+      if (event.type === 'response.reasoning_summary_text.delta' && typeof event.delta === 'string' && event.delta) {
+        this.emit({ type: 'model.delta', channel: 'reasoning', text: event.delta });
+      }
       if (['error', 'response.failed', 'response.incomplete'].includes(String(event.type))) throw new Error(`Responses stream failed: ${String(event.type)}`);
       // 未收到 completed 的部分文本绝不能作为成功回合落盘，更不能执行半个工具调用。
       if (event.type === 'response.completed') return decodeResponse(event.response);

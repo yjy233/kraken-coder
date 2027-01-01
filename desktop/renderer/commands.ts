@@ -5,6 +5,7 @@ const local = [
   ['/new', '新建会话'],
   ['/model', '选择平台和模型'],
   ['/context', '设置最大上下文窗口和自动压缩阈值'],
+  ['/canvas', '预览 Canvas JSON 或打开 Obsidian 画布'],
   ['/settings', '打开项目设置'],
   ['/schedule', '新建或管理当前项目的定时任务'],
   ['/skills', '查看技能，插入对话或添加本地技能'],
@@ -23,7 +24,6 @@ const local = [
 ] as const;
 const demoCommands = [
   ['/image', '预览一张项目图片，例如 /image logo.png'],
-  ['/canvas', '预览一张 Canvas 图表卡片'],
   ['/agents', '并行执行只读子任务'],
   ['/ask', '体验单选、多选和文字回答'],
   ['/files', '列出项目文件'],
@@ -36,14 +36,15 @@ const demoCommands = [
 export type LocalCommand = typeof local[number][0];
 export function commands(demo: boolean) {
   if (!demo) return local;
-  return [...local.map(row => row[0] === '/goal' ? ['/goal', '运行一轮离线目标，例如 /goal /files'] as const : row), ...demoCommands];
+  return [...local.map(row => row[0] === '/goal' ? ['/goal', '运行一轮离线目标，例如 /goal /files'] as const :
+    row[0] === '/canvas' ? ['/canvas', '生成一张示例图表卡片'] as const : row), ...demoCommands];
 }
 
 /** Keep file paths, Demo commands and provider-specific commands intact. */
-export function parseCommand(text: string) {
+export function parseCommand(text: string, demo = false) {
   const match = /^(\/\w+)(?:\s+([\s\S]*))?$/.exec(text.trim());
   const entry = local.find(([name]) => name === match?.[1]);
-  if (!entry) return;
+  if (!entry || demo && entry[0] === '/canvas') return;
   const args = match?.[2]?.trim() ?? '';
   if (entry[0] === '/goal' && ['pause', 'resume', 'cancel'].includes(args)) {
     return { name: ('/' + args) as LocalCommand, args: '' };

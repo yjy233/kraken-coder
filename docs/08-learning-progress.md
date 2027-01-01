@@ -1,6 +1,6 @@
 # 学习进度与接续说明
 
-最后更新：2026-12-31（Asia/Shanghai）。
+最后更新：2027-01-01（Asia/Shanghai）。
 
 本文用于跨会话接续教学；通用课程与验收命令见 [03 学习路线](03-learning-path.md)。这里的阅读进度不等于用户独立实现或验收通过。
 
@@ -144,6 +144,8 @@ Kimi 增加 `generation`：成功改名后推进版本；只复用同版本请�
 官方功能参考：[App Server](https://learn.chatgpt.com/docs/app-server)、[Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)、[Compaction](https://developers.openai.com/api/docs/guides/compaction)。上游源码入口见 [02 Codex 源码导读](02-codex-reference.md)，另可读 `core/src/tools/parallel.rs`、`core/src/agent/`、`core/src/unified_exec/`、`app-server/`、`sandboxing/` 和 `execpolicy/`（均相对上游 `codex-rs/`）。本次仅复核代码、官方定义并更新路线，未修改运行代码、发起模型任务或重算基准。
 
 ## 当前断点与下一次入口
+
+2027-01-01，助手为桌面和 Web 实现[结构化 Canvas 与 Obsidian 导入](16-canvas.md)、[同项目多会话并发](13-desktop-architecture.md#项目如何并发)和[子 Agent 右栏执行记录](14-agent-runtime.md#客户端与测试)。核心 264 项测试、桌面 75 项测试及 18 组 Electron 场景通过。隔离项目使用本地模拟接口验证画布点击与回放、两个会话切换后恢复流式前缀、独立取消和子任务工具详情。下一次可从 `agent.delta`、`agent.progress` 与快照恢复的区别继续。未用用户的模型密钥进行在线验收。
 
 2026-12-31，助手排查兼容接口在项目缺少凭证时返回 401 的问题，完成[全局默认模型和项目覆盖](13-desktop-architecture.md#全局默认模型与项目独立配置)。隔离 Electron 测试用随机密钥和本地接口验证了新项目继承、独立配置恢复、跨地址隔离及全局密钥轮换。定时任务运行期间修改共享配置会被阻止，原任务正常完成。另用打包应用在两个独立进程之间验证跟随关系和独立设置持久化。
 

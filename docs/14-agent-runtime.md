@@ -1,12 +1,12 @@
 # 14 · Agent Runtime、子任务与消息箱
 
-在桌面端打开一个项目，用「离线 Demo」发送 `/agents`。主 Agent 分派「文件清单」和「待办搜索」，随后给搜索 Agent 留言，让它先查 TODO，再沿用原历史补查 FIXME。展开任务可看工具和结果，切到「消息箱」能追踪每次投递。随手在临时项目的任意文件中各写一行 TODO、FIXME，就能用真实路径和行号核对结果。Web 和 CLI 的 Demo 也支持这条命令。
+在桌面端打开一个项目，用「离线 Demo」发送 `/agents`。主 Agent 分派「文件清单」和「待办搜索」，随后给搜索 Agent 留言，让它先查 TODO，再沿用原历史补查 FIXME。点击子 Agent 卡片可在右侧看执行过程、工具和结果，切到「消息箱」能追踪每次投递。随手在临时项目的任意文件中各写一行 TODO、FIXME，就能用真实路径和行号核对结果。Web 和 CLI 的 Demo 也支持这条命令。
 
 ![桌面端在计算器示例中运行两个子任务，并汇总真实文件和匹配行号。](design/kraken-desktop-agents.png)
 
 ## 运行时归属
 
-每个工作区的 [AgentService](../src/server/agent-service.ts) 一次只接受一个根回合。每个根回合创建一棵 [AgentRuntime](../src/runtime/runtime.ts) 管理的任务树。每个子 Agent 都复用 [runTurn](../src/core/agent.ts)，有自己的模型请求、上下文窗口、工具注册表、停止信号和会话日志。子 Agent 运行在同一个项目进程内，共享工作区。直接 CLI 也从 `runTurn` 进入同一套逻辑。
+每个工作区的 [AgentService](../src/server/agent-service.ts) 允许多个会话并行，每个会话一次只接受一个根回合。每个根回合创建一棵 [AgentRuntime](../src/runtime/runtime.ts) 管理的任务树。每个子 Agent 都复用 [runTurn](../src/core/agent.ts)，有自己的模型请求、上下文窗口、工具注册表、停止信号和会话日志。子 Agent 运行在同一个项目进程内，共享工作区。直接 CLI 也从 `runTurn` 进入同一套逻辑。
 
 ```mermaid
 flowchart TD
@@ -35,7 +35,7 @@ flowchart TD
 | 子 `turnId` | 每次唤醒生成新的执行 ID。工具按 Agent、执行 ID 和 `callId` 关联 |
 | `mailId` | 一次投递的 UUID。收件人写完消息检查点后，根日志追加对应回执 |
 
-根任务会给新 Agent 一条自足的任务说明。子任务读取同一项目的目录指令，只把工具摘要、已写入路径、状态和指定消息投影到主会话。子模型的完整输入、原始响应和私有推理数据留在子日志。各子任务自行选择工具，Demo 使用预设决策，接入工具调用模型后由模型决定何时分工。
+根任务会给新 Agent 一条自足的任务说明。子任务读取同一项目的目录指令，将可见输出、工具调用和返回、已写入路径、状态和指定消息投影到客户端。主模型的上下文仅通过消息箱接收子任务报告，界面的执行记录不会作为新提示追加。子模型的完整输入、原始响应和私有推理数据留在子日志。各子任务自行选择工具，Demo 使用预设决策，接入工具调用模型后由模型决定何时分工。
 
 ## 七个协作工具
 
@@ -73,10 +73,16 @@ flowchart TD
 
 [Desktop](../desktop/renderer/AgentCard.tsx) 和 [Web](../web/agents.js) 从 `agent.state`、`agent.tool`、`agent.mail`、`agent.received` 及 `files.changed` 还原视图。主日志包含快照重建需要的事件。运行期间可给子任务留言、唤醒空闲节点、停止正在执行的分支。审批始终以当前 `state.approvals` 为准。
 
+点击任务树里的子 Agent 卡片即可在右侧跟随输出。展开工具可看参数、返回和执行状态。面板按子 Agent 和执行轮次区分同名工具，向上滚动可暂停跟随。切回历史会话可重新查看已提交的记录。
+
+![本地测试接口分段返回子任务结果，右侧展开工具参数](design/kraken-agent-stream.png)
+
+[共享执行记录](../src/client/agent-trace.js) 按子任务的 `agentId` 和 `turnId` 消费事件。`agent.delta` 合并尚未提交的文字，`agent.progress` 记录模型步骤、完整可见回复、工具调用参数和结果。完整消息到达后接替增量。服务进程仍在运行时，重新订阅可以恢复尚未结束的输出。旧版日志里没有的增量和参数无法补回。
+
 桌面使用 `window.kraken.agentAction`。Web 由 [AgentClient](../src/client/client.js) 向 `POST /api/v1/sessions/:id/agents/actions` 发送 `{ turnId, agentId, action, message? }`。操作为 `send`、`followup` 或 `interrupt`。服务端校验根回合和会话归属。历史记录可读，已结束的根回合不接受新操作。
 
 ```bash
-node --import tsx --test tests/{mailbox,agent-runtime,runtime-tools,agent-controls,web-agents}.test.ts
+node --import tsx --test tests/{mailbox,agent-runtime,runtime-tools,agent-controls,agent-trace,web-agents}.test.ts
 npm run desktop:verify
 ```
 

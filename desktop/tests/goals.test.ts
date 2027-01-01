@@ -54,6 +54,20 @@ test('only a goal report continues the goal, then detaches and persists verified
   await assert.rejects(other.get(id))
 })
 
+test('a second goal starts and continues while a different session is running', async t => {
+  const { id, service, goals, events, calls, until } = await fixture(t, ['wait', 'continue', 'completed'])
+  const other = await service.createSession()
+  await goals.action(id, 'start', 'wait')
+  await until(() => calls() === 1)
+  await goals.action(other.id, 'start', 'continue in parallel')
+  await until(() => events.at(-1)?.status === 'completed')
+  assert.equal((await goals.get(other.id))?.turns, 2)
+  assert.equal((await goals.get(id))?.status, 'active')
+  await goals.action(id, 'pause')
+  await until(() => !service.activity().length)
+  assert.equal((await goals.get(other.id))?.status, 'completed')
+})
+
 test('pause cancels the owned turn, restart is inert, resume and cancel are explicit', async t => {
   const { id, service, goals, events, calls, until, home } = await fixture(t, ['wait', 'blocked'])
   await goals.action(id, 'start', 'test')

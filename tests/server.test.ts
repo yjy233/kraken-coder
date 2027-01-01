@@ -87,7 +87,7 @@ for (const mode of ['reference', 'learner'] as const) test(`agent-server (${mode
   t.after(releaseDraft);
   await writeFile(join(f.root, 'hello.txt'), 'hello');
   const client = new AgentClient(f.server.url);
-  const id = await f.create(), other = await f.create(), stream = await watch(f.server, id);
+  const id = await f.create(), stream = await watch(f.server, id);
   t.after(() => stream.close());
   const turn = await client.startTurn(id, 'original task');
   const waiting = await until(() => client.session(id), snapshot => snapshot.approvals.length === 1);
@@ -96,7 +96,7 @@ for (const mode of ['reference', 'learner'] as const) test(`agent-server (${mode
   const removed = await client.queueInput(id, turn.id, 'follow_up', 'remove this');
   const second = await client.queueInput(id, turn.id, 'follow_up', 'second follow-up');
   await client.removeInput(id, removed.id);
-  assert.equal((await f.request(`/sessions/${other}/turns`, { message: 'another session' })).status, 409);
+  await assert.rejects(client.startTurn(id, 'duplicate'), { status: 409, code: 'turn_busy' });
   assert.equal((await client.session(id)).events.some(event => event.type === 'message' && (event.message as Message).steered), false);
   const reconnect = await watch(f.server, id);
   try {
@@ -294,21 +294,85 @@ test('agent-server: denial returns a tool error to the model without mutating th
   await assert.rejects(readFile(join(f.root, 'created.txt')), /ENOENT/);
 });
 
-test('agent-server: cancellation aborts pending approvals and releases the global turn owner', async t => {
+test('agent-server: parallel approvals, cancellations and writes are routed by session', async t => {
   const f = await fixture(t, { provider: patchProvider() }), id = await f.create(), second = await f.create();
+  const client = new AgentClient(f.server.url);
+  const waiting = (sessionId: string) => ({ sessionId, running: true, approvals: 1, inputs: 0, jobs: 0, wakePending: false });
   const turn = await f.start(id, 'create');
   const awaiting = await until(() => f.snapshot(id), s => s.approvals.length === 1);
   assert.equal((await f.request(`/sessions/${id}/turns`, { message: 'duplicate' })).status, 409);
-  assert.equal((await f.request(`/sessions/${second}/turns`, { message: 'other workspace edit' })).status, 409);
+  const next = await f.start(second, 'other workspace edit');
+  const parallel = await until(() => f.snapshot(second), s => s.approvals.length === 1);
+  assert.deepEqual(await client.activity(), [waiting(id), waiting(second)]);
+  const pending = parallel.approvals[0]!;
+  assert.equal(pending.turnId, next.id);
+  assert.equal((await f.request(`/sessions/${id}/approvals/${pending.id}`, { approved: true })).status, 409);
+  assert.equal((await f.request(`/sessions/${second}/turns/${turn.id}/cancel`, {})).status, 409);
   assert.equal((await f.request(`/sessions/${id}/turns/not-the-current-turn/cancel`, {})).status, 409);
   assert.equal((await f.request(`/sessions/${id}/turns/${turn.id}/cancel`, {})).status, 200);
   const result = await f.settled(id); assert.equal(result.turn?.status, 'cancelled'); assert.deepEqual(result.approvals, []);
   assert.equal((await f.request(`/sessions/${id}/approvals/${awaiting.approvals[0]!.id}`, { approved: true })).status, 409);
   await assert.rejects(readFile(join(f.root, 'created.txt')), /ENOENT/);
-  const next = await f.start(second, 'try again');
-  await until(() => f.snapshot(second), s => s.approvals.length === 1);
-  await f.request(`/sessions/${second}/turns/${next.id}/cancel`, {});
-  await f.settled(second);
+  assert.deepEqual((await f.snapshot(second)).approvals, [pending]);
+  assert.deepEqual(await client.activity(), [waiting(second)]);
+  assert.equal((await f.request(`/sessions/${second}/approvals/${pending.id}`, { approved: true })).status, 200);
+  const done = await f.settled(second);
+  assert.deepEqual(await client.activity(), []);
+  assert.equal(done.turn?.status, 'completed');
+  assert.deepEqual(eventMessages(done.events).filter(m => m.role === 'user').map(m => m.content), ['other workspace edit']);
+  assert.equal(await readFile(join(f.root, 'created.txt'), 'utf8'), 'approved\n');
+});
+
+test('agent-server: reconnect restores only the current session’s streaming prefix and drops unfinished output', async t => {
+  const baseUrl = 'https://draft-fixture.invalid/v1';
+  const f = await fixture(t, { config: { ...defaults, provider: 'compatible', model: 'draft', baseUrl, contextWindowTokens: 64_000 } });
+  const streams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
+  const frame = (delta: object, finish_reason: string | null = null) =>
+    Buffer.from('data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n');
+  const fetchReal = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).startsWith(f.server.url + '/')) return fetchReal(input, init);
+    assert.equal(String(input), baseUrl + '/chat/completions');
+    const prompt = JSON.parse(String(init?.body)).messages.at(-1).content;
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        streams.set(prompt, controller);
+        init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason), { once: true });
+        controller.enqueue(frame({ reasoning_content: '思考' }));
+        controller.enqueue(frame({ reasoning_content: prompt, content: '答' }));
+        controller.enqueue(frame({ content: '复' + prompt }));
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const a = await f.create(), b = await f.create();
+  const [, second] = await Promise.all([f.start(a, '甲'), f.start(b, '乙')]);
+  await Promise.all([a, b].map(id => until(() => f.snapshot(id), s => s.draft?.answer.length === 3)));
+  const reconnect = await watch(f.server, a);
+  try {
+    const first = reconnect.frames[0]!;
+    assert.equal(first.type, 'snapshot');
+    assert.deepEqual(first.snapshot.draft, { answer: '答复甲', reasoning: '思考甲' });
+    assert.deepEqual((await f.snapshot(b)).draft, { answer: '答复乙', reasoning: '思考乙' });
+    assert.doesNotMatch(JSON.stringify(first.snapshot.events), /model\.delta|答复|思考/);
+    await new AgentClient(f.server.url).cancelTurn(b, second.id);
+    const cancelled = await f.settled(b);
+    assert.equal(cancelled.turn?.status, 'cancelled');
+    assert.equal(cancelled.draft, undefined);
+    assert.doesNotMatch(JSON.stringify(cancelled), /答复乙|思考乙/);
+    const stream = streams.get('甲')!;
+    stream.enqueue(frame({ content: '完成' }, 'stop'));
+    stream.enqueue(Buffer.from('data: [DONE]\n\n'));
+    stream.close();
+    const done = await f.settled(a);
+    assert.equal(done.draft, undefined);
+    assert.equal(eventMessages(done.events).at(-1)?.content, '答复甲完成');
+    await until(() => reconnect.frames, frames => frames.some(f => f.type === 'state' && f.turn?.status === 'completed'));
+    assert.deepEqual(reconnect.frames.flatMap(f => f.type === 'event' && f.event.type === 'model.delta' ? [f.event.text] : []), ['完成']);
+  } finally { await reconnect.close(); }
+  await f.start(b, '丙');
+  await until(() => f.snapshot(b), s => s.draft?.reasoning === '思考丙');
+  await f.restart();
+  assert.doesNotMatch(JSON.stringify(await f.snapshot(b)), /答复[乙丙]|思考[乙丙]/);
 });
 
 test('agent-server: a failed model leaves a recoverable session and reports failure', async t => {
@@ -534,7 +598,7 @@ for (const mode of ['reference', 'learner'] as const) {
   }
 }
 
-test('agent-server: a disconnected session wakes after another session releases the workspace', async t => {
+test('agent-server: a disconnected session wakes while another session is still running', async t => {
   const otherTurn = gate(), wake = gate(), requests: Message[][] = [];
   const provider: Provider = { name: 'test:job-idle', async complete(messages, _tools, signal) {
     validateHistory(messages);
@@ -558,16 +622,18 @@ test('agent-server: a disconnected session wakes after another session releases 
   await f.start(other, 'other work');
   await until(() => requests.length, count => count === 3);
   await writeFile(join(f.root, 'release'), 'terminal-payload');
-  const waiting = await until(() => f.snapshot(owner), snapshot => snapshot.jobs?.[0]?.status === 'failed');
-  assert.equal(requests.length, 3);
-  assert.equal(waiting.turn?.id, original.turn!.id);
-  otherTurn.release();
   await until(() => requests.length, count => count === 4);
+  const waiting = await f.snapshot(owner);
+  assert.equal(waiting.jobs?.[0]?.status, 'failed');
+  assert.equal(waiting.turn?.status, 'running');
+  assert.notEqual(waiting.turn?.id, original.turn!.id);
   const tooLate = await f.request(`/sessions/${owner}/jobs/${waiting.jobs![0]!.job_id}/cancel`, {});
   assert.equal(tooLate.status, 409);
   assert.equal((await tooLate.json()).error.code, 'wake_started');
   wake.release();
   const woke = await until(() => f.snapshot(owner), snapshot => snapshot.turn?.status === 'completed' && snapshot.turn.id !== original.turn!.id);
+  assert.equal((await f.snapshot(other)).turn?.status, 'running');
+  otherTurn.release();
   assert.equal((await f.settled(other)).turn?.status, 'completed');
   const starts = woke.events.filter(event => event.type === 'turn.started');
   assert.equal(starts.length, 2);

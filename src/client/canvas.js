@@ -1,21 +1,7 @@
 // @ts-check
 
-/** @typedef {{title:string,format:'html'|'svg'|'markdown'|'code',content:string,language?:string}} CanvasSpec */
-
-/** Treat both replayed arguments and code fences as untrusted input.
- * @param {unknown} args
- * @returns {CanvasSpec | undefined}
- */
-export function parseCanvas(args) {
-  try {
-    const card = typeof args === 'string' ? JSON.parse(args) : args;
-    if (!card || !['html', 'svg', 'markdown', 'code'].includes(card.format) ||
-        typeof card.title !== 'string' || !card.title.trim() || card.title.length > 120 ||
-        typeof card.content !== 'string' || !card.content.trim() || card.content.length > 60_000 ||
-        (card.language != null && (typeof card.language !== 'string' || card.language.length > 32))) return;
-    return { title: card.title, format: card.format, content: card.content, language: card.language };
-  } catch { return; }
-}
+export { parseCanvas, canvasFence } from './canvas-model.js';
+/** @typedef {import('./canvas-model.js').CanvasSpec} CanvasSpec */
 
 /** Convert markup ONLY to an <img> source. SVG image mode disables scripts, navigation,
  * and external resources. Never insert this markup into a live document or frame.

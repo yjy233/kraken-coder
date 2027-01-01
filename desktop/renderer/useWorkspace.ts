@@ -51,11 +51,19 @@ export function useWorkspace() {
     const version = sequence.current;
     active.current = next; setTarget(next);
     try {
+      let awaitingPrompt = true;
       const watch = api.watchSession(next, frame => {
         if (version !== sequence.current) return;
         setCurrent(old => receive(old, next.sessionId, frame));
-        if ((frame.type === 'event' && frame.event.type === 'turn.input') ||
-            (frame.type === 'state' && frame.turn?.status !== 'running')) void refresh(next.workspaceId);
+        // Projects without submit hooks checkpoint the prompt directly as a user message.
+        // Show its title in the sidebar while the turn is still running.
+        if (frame.type === 'snapshot') awaitingPrompt = frame.snapshot.session.title === '新会话';
+        if (awaitingPrompt && frame.type === 'event' && (frame.event.type === 'turn.input' ||
+            (frame.event.type === 'message' && (frame.event.message as { role?: string })?.role === 'user'))) {
+          awaitingPrompt = false;
+          void refresh(next.workspaceId);
+        }
+        if (frame.type === 'state' && frame.turn?.status !== 'running') void refresh(next.workspaceId);
       });
       subscription.current = watch;
       await watch.ready;

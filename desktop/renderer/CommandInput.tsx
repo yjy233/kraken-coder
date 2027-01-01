@@ -7,6 +7,7 @@ import { errorText, type Workspace } from './useWorkspace.js';
 export type CommandActions = {
   settings(): void;
   context(): void;
+  canvas(): void;
   schedules(): void;
   review(): void;
   browser(): void;
@@ -42,10 +43,9 @@ export function useCommandInput(w: Workspace, actions: CommandActions) {
     return () => { current = false; };
   }, [lookingUp, workspaceId]);
   const selected = choices[highlight] ?? choices[0];
-  const other = w.activity[w.target!.workspaceId]?.find(item => item.running && item.sessionId !== w.target!.sessionId);
-  const local = parseCommand(w.draft);
+  const local = parseCommand(w.draft, demo);
   const available = !disabled && !w.busy.some(name => ['send', 'goal', 'stop'].includes(name));
-  const canSend = available && !!w.draft.trim() && (!other || !!local);
+  const canSend = available && !!w.draft.trim();
   useEffect(() => { if (!disabled) input.current?.focus(); }, [w.key, disabled]);
   useEffect(() => {
     if (selected) document.getElementById('command-' + selected[0].slice(1))?.scrollIntoView({ block: 'nearest' });
@@ -91,6 +91,7 @@ export function useCommandInput(w: Workspace, actions: CommandActions) {
       case '/new': void w.create(); break;
       case '/model': case '/settings': actions.settings(); break;
       case '/context': actions.context(); break;
+      case '/canvas': actions.canvas(); break;
       case '/schedule': actions.schedules(); break;
       case '/chrome': actions.chrome(); break;
       case '/browser': actions.browser(); break;
@@ -105,7 +106,7 @@ export function useCommandInput(w: Workspace, actions: CommandActions) {
   }
   function choose(name: string) {
     if (name.startsWith('$')) { chooseSkill(name.slice(1)); return; }
-    const command = parseCommand(name);
+    const command = parseCommand(name, demo);
     if (command && name !== '/goal') submit(false, command);
     else fill(completion(name));
   }
@@ -147,5 +148,5 @@ export function useCommandInput(w: Workspace, actions: CommandActions) {
       }}
       placeholder={running ? '调整当前任务，或排到下一轮…' : demo ? '输入离线指令，如 /files 或 /read README.md' : '描述任务，输入 / 查看命令…'} />
   </>;
-  return { field, chooseSkill, canSend, fill, other, submit, stop, local };
+  return { field, chooseSkill, canSend, fill, submit, stop, local };
 }

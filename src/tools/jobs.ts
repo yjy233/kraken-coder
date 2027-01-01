@@ -155,9 +155,10 @@ export class ShellJobs {
     if (!['record', 'resume'].includes(onExit)) throw new Error('Invalid job completion setting');
     if ([...this.owned.values()].filter(job => job.result.status === 'running').length >= MAX_ACTIVE) throw new Error('Too many running shell jobs');
     if (this.owned.size >= MAX_OWNED) {
+      // Another session may still be publishing its yielded handle. Its turn
+      // explicitly discards any unpublished handles on exit.
       const old = [...this.owned.values()].find(job => job.result.status !== 'running'
-        && (job.acknowledged || job.result.on_exit === 'record' || !job.yielded || job.result.status === 'cancelled'
-          || (!job.published && job.result.origin_turn_id !== turnId)));
+        && (job.acknowledged || job.result.on_exit === 'record' || !job.yielded || job.result.status === 'cancelled'));
       if (!old) throw new Error('Too many undelivered shell jobs');
       this.owned.delete(old.result.job_id);
     }
@@ -168,8 +169,7 @@ export class ShellJobs {
         const owned = this.local(session, item.job_id);
         if (item.status === 'running') return false;
         if (item.status === 'unknown') return Date.now() - Date.parse(item.started_at) > JOB_TIMEOUT_LIMIT;
-        return !owned || owned.acknowledged || item.on_exit === 'record' || !owned.yielded
-          || (!owned.published && item.origin_turn_id !== turnId);
+        return !owned || owned.acknowledged || item.on_exit === 'record' || !owned.yielded || item.status === 'cancelled';
       });
       if (!old) throw new Error('Shell job history is full of active or undelivered jobs');
       rmSync(this.path(session, old.job_id), { force: true });

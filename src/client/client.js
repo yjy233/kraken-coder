@@ -42,6 +42,8 @@ export class AgentClient {
 
   /** @returns {Promise<import('../server/protocol.js').ServerInfo>} */
   info() { return this.request('/info'); }
+  /** @returns {Promise<import('../server/agent-service.js').SessionActivity[]>} */
+  activity() { return this.request('/activity'); }
   /** @returns {Promise<import('../server/protocol.js').ExtensionInventory>} */
   extensions() { return this.request('/extensions'); }
   /** @returns {Promise<import('../server/protocol.js').ServerSettings>} */

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowUp, CalendarClock, Check, AppWindow, ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, FileText, Folder, FolderOpen, FolderPlus,
-  Globe, Keyboard, Layers3, ListEnd, LoaderCircle, MessageCircle, Monitor, PanelLeft, PanelRight,
+  Globe, Keyboard, Layers3, ListEnd, LoaderCircle, MessageCircle, Monitor, PanelLeft, PanelRight, PanelsTopLeft,
   Plus, Puzzle, RotateCw, Search, Settings2, ShieldCheck, Slash, Sparkles, Square, SquarePen, Terminal, Workflow, X,
 } from 'lucide-react';
 import type { Activity, Project, SessionSummary } from '../shared.js';
@@ -12,6 +12,9 @@ import { Inspector, Transcript } from './Conversation.js';
 import { ContextUsage, efforts } from './ContextUsage.js';
 import { Dialog, permissions, SettingsDialog } from './Settings.js';
 import { Browser } from './Browser.js';
+import { CanvasViewer } from './CanvasCard.js';
+import { AgentPane, AgentSelection } from './AgentCard.js';
+import type { AgentRun } from './agents.js';
 import { useCommandInput, type CommandActions } from './CommandInput.js';
 import { commands } from './commands.js';
 import { QuestionCard } from './QuestionCard.js';
@@ -38,7 +41,7 @@ function when(timestamp: string) {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-type Modal = 'settings' | 'context' | 'schedules' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | null;
+type Modal = 'settings' | 'context' | 'schedules' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | 'canvas' | null;
 
 function Sidebar({ workspace: w, hide, show, remove }: {
   remove: (session: SessionSummary) => void;
@@ -135,7 +138,7 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
   const disabled = w.offline || w.opening, sending = w.busy.includes('send'), stopping = w.busy.includes('stop');
   const { settings, review } = actions;
   const pending = running && !w.offline ? current.questions?.find(item => item.turnId === current.turn?.id) : undefined;
-  const { field, chooseSkill, canSend, fill, other, submit, stop, local } = useCommandInput(w, actions);
+  const { field, chooseSkill, canSend, fill, submit, stop, local } = useCommandInput(w, actions);
   return <div className="column composer-area">
     {(modal === 'skills' || modal === 'plugins') && <ExtensionsDialog project={project} tab={modal}
       close={close} choose={name => { close(); chooseSkill(name); }} />}
@@ -146,9 +149,6 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
     </div>}
     {!w.offline && !!current.approvals.length && <button className="callout" onClick={current.approvals[0].name === 'browser' ? actions.browser : review}>
       <CircleAlert />{current.approvals.length} 项操作等待审批<span>查看详情</span><ChevronRight />
-    </button>}
-    {other && <button className="callout" onClick={() => void w.recent(project.workspaceId, other.sessionId)}>
-      <LoaderCircle className="spin" />项目中的另一个会话正在执行<span>前往会话</span><ChevronRight />
     </button>}
     {current.inputs.length > 0 && <div className="queued">
       {current.inputs.map(item => <div className="row" key={item.id}>
@@ -230,7 +230,7 @@ function App() {
     return () => { current = false; off(); };
   }, [w.key, w.offline, !!w.current]);
   const [sidebar, setSidebar] = useState(true);
-  const [pane, setPane] = useState<'review' | 'browser' | null>(null);
+  const [pane, setPane] = useState<'review' | 'browser' | { session: string; turn: string; agent: string } | null>(null);
   const [deleting, setDeleting] = useState<SessionSummary>();
   const [modal, setModal] = useState<Modal>(null);
   const [remove, setRemove] = useState<Project>();
@@ -274,7 +274,10 @@ function App() {
   const title = w.view?.sessions.find(s => s.id === w.target?.sessionId)?.title ?? '新会话';
   const inspecting = !!project && pane === 'review';
   const browsing = !!w.current && pane === 'browser';
-  return <div className={'layout' + (inspecting || browsing ? ' inspecting' : '')}>
+  const selection = pane && typeof pane === 'object' && pane.session === w.key ? pane : undefined;
+  const run = selection && timeline.items.find((item): item is AgentRun => item.kind === 'agents' && item.turnId === selection.turn);
+  const selected = selection && run?.agents.get(selection.agent);
+  return <div className={'layout' + (inspecting || browsing || selected ? ' inspecting' : '')}>
     {sidebar && <Sidebar workspace={w} hide={() => setSidebar(false)} show={show} remove={askDelete} />}
     <main>
       <header className={sidebar ? '' : 'reserve'}>
@@ -286,6 +289,7 @@ function App() {
           {w.offline && <button className="small" onClick={() => void w.recent(project.workspaceId, w.target?.sessionId)}><RotateCw />重新连接</button>}
           {!sidebar && <button className="icon" aria-label="新建会话" onClick={() => void w.create()}><SquarePen /></button>}
           <button className="icon" aria-label="项目设置" title="项目设置  ⌘," onClick={settings}><Settings2 /></button>
+          <button className="icon" aria-label="打开画布" title="打开画布" disabled={!w.target} onClick={() => show('canvas')}><PanelsTopLeft /></button>
           <button className="icon" aria-label="浏览器" title="浏览器" aria-pressed={browsing} disabled={!w.target}
             onClick={() => setPane(browsing ? null : 'browser')}><Globe /></button>
           <button className={'icon chrome-toggle' + (chromeOpen ? ' active' : '')} aria-label="外部 Chrome"
@@ -303,9 +307,13 @@ function App() {
           onClick={() => void w.retryKey()}>{w.busy.includes('retryKey') ? <LoaderCircle className="spin" /> : <RotateCw />}重试保存</button>
       </div>}
       {!project && !w.opening ? <Welcome workspace={w} /> : w.current && project ? <div className={'workspace' + (empty ? ' empty' : '')}>
-        {!empty && <Transcript key={w.key} workspace={w} timeline={timeline} />}
+        {!empty && <AgentSelection.Provider value={{ selected, inspect: (run, agent) =>
+          setPane({ session: w.key, turn: run.turnId, agent: agent.id }) }}>
+          <Transcript key={w.key} workspace={w} timeline={timeline} />
+        </AgentSelection.Provider>}
         <Composer key={w.key} workspace={w} empty={empty} modal={modal} close={close} actions={{
-          settings, context: () => show('context'), schedules: () => show('schedules'), review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
+          settings, context: () => show('context'), canvas: () => show('canvas'), schedules: () => show('schedules'),
+          review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
           remove: askDelete, extensions: show, help: () => show('help'),
         }} />
       </div> : <div className="loading">{w.opening || w.target && !w.offline ? <LoaderCircle className="spin" /> :
@@ -313,7 +321,9 @@ function App() {
         <button className="secondary" onClick={() => project && void w.recent(project.workspaceId)}>重新打开项目</button>}</div>}
     </main>
     {inspecting && <Inspector key={w.key} workspace={w} timeline={timeline} close={() => setPane(null)} />}
+    {selected && run && <AgentPane key={JSON.stringify(selection)} workspace={w} agent={selected} run={run} close={() => setPane(null)} />}
     {browsing && w.target && <Browser key={w.key} workspace={w} target={w.target} hidden={!!modal} close={() => setPane(null)} />}
+    {modal === 'canvas' && <CanvasViewer workspace={w} close={close} />}
     {modal === 'delete' && deleting && <DeleteDialog session={deleting} workspace={w} close={close} />}
     {modal === 'schedules' && project && <SchedulesDialog key={project.workspaceId} workspace={w} close={close} />}
     {modal === 'archives' && w.view && <ArchivesDialog workspace={w} close={close} remove={askDelete} />}

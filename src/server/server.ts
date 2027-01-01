@@ -55,6 +55,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     '/': [join(webRoot, 'index.html'), 'text/html; charset=utf-8'],
     '/index.html': [join(webRoot, 'index.html'), 'text/html; charset=utf-8'],
     '/agents.js': [join(webRoot, 'agents.js'), 'text/javascript; charset=utf-8'],
+    '/src/client/agent-trace.js': [fileURLToPath(new URL('../client/agent-trace.js', import.meta.url)), 'text/javascript; charset=utf-8'],
     '/app.js': [join(webRoot, 'app.js'), 'text/javascript; charset=utf-8'],
     '/styles.css': [join(webRoot, 'styles.css'), 'text/css; charset=utf-8'],
     '/conversation.css': [join(webRoot, 'conversation.css'), 'text/css; charset=utf-8'],
@@ -63,6 +64,12 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     '/canvas.js': [fileURLToPath(new URL('../client/canvas.js', import.meta.url)), 'text/javascript; charset=utf-8'],
     '/client.js': [fileURLToPath(new URL('../client/client.js', import.meta.url)), 'text/javascript; charset=utf-8'],
   };
+  for (const name of ['canvas-model', 'canvas-widgets', 'canvas-geo', 'canvas-world', 'canvas-chart', 'canvas-graph', 'canvas-viewer']) {
+    assets['/' + name + '.js'] = [fileURLToPath(new URL('../client/' + name + '.js', import.meta.url)), 'text/javascript; charset=utf-8'];
+  }
+  for (const name of ['canvas', 'canvas-geo', 'canvas-chart', 'canvas-graph']) {
+    assets['/' + name + '.css'] = [join(webRoot, name + '.css'), 'text/css; charset=utf-8'];
+  }
   const frame = (res: ServerResponse, value: ServerFrame): void => {
     // A slow/abandoned consumer must not buffer unbounded tool output or block a turn.
     if (res.destroyed || res.writableEnded) return;
@@ -112,6 +119,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
         json(res, 200, preview); return;
       }
       if (req.method === 'GET' && path === '/api/v1/info') { json(res, 200, await service.info()); return; }
+      if (req.method === 'GET' && path === '/api/v1/activity') { json(res, 200, service.activity()); return; }
       if (req.method === 'GET' && path === '/api/v1/extensions') { json(res, 200, await service.extensions()); return; }
       if (path === '/api/v1/model-selection' && req.method === 'GET') {
         json(res, 200, await service.modelSelection(url.searchParams.get('provider') ?? undefined)); return;

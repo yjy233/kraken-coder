@@ -99,6 +99,16 @@ button, a, summary, textarea { -webkit-tap-highlight-color: transparent; }
 .session-item > .icon { width: 17px; height: 17px; color: #707580; }
 .session-item > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item.active { background: #e9ebef; }
+.session-item:has(.session-activity:not([hidden])) time { display: none; }
+.session-item .session-activity {
+  flex: none; margin-left: auto; font-size: 11px; font-weight: 550; color: #2061be;
+}
+.session-activity::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 4px 2px 0;
+  border-radius: 50%; background: currentColor;
+}
+.session-item .session-activity.waiting { color: #99590c; }
+.session-row:has(.session-activity:not([hidden])) .session-more:disabled { display: none; }
 .session-item time { margin-left: auto; font-size: 10px; white-space: nowrap; color: var(--muted); }
 .sidebar-footer {
   display: flex; align-items: center; gap: 11px; border-top: 1px solid var(--line);

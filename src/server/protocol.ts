@@ -57,6 +57,8 @@ export interface SessionSnapshot {
   session: SessionSummary;
   events: Event[];
   turn: TurnState | null;
+  /** Uncheckpointed root model output. Replace it on reconnect, never append it to history. */
+  draft?: { answer: string; reasoning: string };
   approvals: PendingApproval[];
   questions?: PendingQuestion[];
   inputs: PendingInput[];

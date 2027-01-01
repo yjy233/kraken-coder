@@ -73,6 +73,7 @@ module.exports = async function liveContext({ run, present, click, until, text, 
     assert.match(await details(), /接口返回.*38,121 \/ 599.*98,304 tokens.*推理强度高/)
     // Opening the separate Chrome app can leave this test window in the
     // background. Electron only dispatches mouse events to the focused window.
+    require('electron').app.focus({ steal: true })
     win().focus()
     const wc = win().webContents
     await until(() => win().isFocused(), 'focused desktop window')

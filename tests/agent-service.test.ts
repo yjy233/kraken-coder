@@ -140,20 +140,29 @@ test('isolated sessions ignore stored command grants, offer no prefix and cannot
   assert.equal(snapshot.events.findLast(e => e.type === 'approval.result')?.source, 'user');
 });
 
-test('one workspace owns each turn, paused inputs prevent disposal, shutdown releases an approval', async t => {
-  const { service, id } = await setup(t, { provider: singleTool('shell', { command: 'pwd' }), allowShell: true });
+test('parallel sessions own their approvals and follow-ups independently, shutdown releases both', async t => {
+  const { service, id, options } = await setup(t, { provider: singleTool('shell', { command: 'pwd' }), allowShell: true });
   const other = await service.createSession();
-  const accepted = await service.startTurn(id, 'wait');
-  const request = await approval(service, id);
-  await assert.rejects(service.startTurn(other.id, 'blocked'), { status: 409, code: 'turn_busy' });
+  const [accepted, second] = await Promise.all([service.startTurn(id, 'wait'), service.startTurn(other.id, 'also wait')]);
+  const [request, pending] = await Promise.all([approval(service, id), approval(service, other.id)]);
+  assert.notEqual(accepted.id, second.id);
+  assert.equal(service.activity().filter(a => a.running && a.approvals === 1).length, 2);
+  await assert.rejects(service.startTurn(id, 'duplicate'), { status: 409, code: 'turn_busy' });
   await assert.rejects(service.approve(other.id, request.id, true), { code: 'stale_approval' });
+  await assert.rejects(service.cancelTurn(other.id, accepted.id), { code: 'stale_turn' });
+  await assert.rejects(service.queueInput(id, second.id, 'steer', 'wrong session'), { code: 'stale_turn' });
   await assert.rejects(service.queueInput(id, accepted.id, 'unknown', 'hello'), { code: 'invalid_input_kind' });
   await assert.rejects(service.archiveSession(id), { code: 'session_busy' });
   await assert.rejects(service.deleteSession(id), { code: 'session_busy' });
   const queued = await service.queueInput(id, accepted.id, 'follow_up', 'next');
+  await assert.rejects(service.resumeFollowUps(id), { code: 'turn_busy' });
   await service.cancelTurn(id, accepted.id);
-  await until(() => service.activity()[0]?.running === false);
-  assert.deepEqual(service.activity(), [{ sessionId: id, running: false, approvals: 0, inputs: 1, jobs: 0, wakePending: false }]);
+  await until(() => service.activity().some(a => a.sessionId === id && !a.running));
+  assert.deepEqual(service.activity(), [
+    { sessionId: id, running: false, approvals: 0, inputs: 1, jobs: 0, wakePending: false },
+    { sessionId: other.id, running: true, approvals: 1, inputs: 0, jobs: 0, wakePending: false },
+  ]);
+  assert.deepEqual((await service.session(other.id)).approvals, [pending]);
   assert.deepEqual((await service.session(id)).inputs, [queued]);
   await assert.rejects(service.archiveSession(id), { code: 'session_busy' });
   await assert.rejects(service.deleteSession(id), { code: 'session_busy' });
@@ -163,9 +172,28 @@ test('one workspace owns each turn, paused inputs prevent disposal, shutdown rel
   await approval(service, id);
   const frames: ServerFrame[] = [];
   service.subscribe(id, value => frames.push(value));
-  await service.close();
+  service.subscribe(other.id, value => frames.push(value));
+  await Promise.all([service.close(), service.close()]);
   assert.deepEqual(service.activity(), []);
-  assert.ok(frames.some(f => f.type === 'state' && f.turn?.status === 'cancelled' && !f.approvals.length));
+  for (const session of [id, other.id]) {
+    assert.ok(frames.some(f => f.type === 'state' && f.sessionId === session && f.turn?.status === 'cancelled' && !f.approvals.length));
+    SessionStore.open(options.home, { id: session, workspace: options.workspace, provider: 'test:service' }).close();
+  }
+});
+
+test('simultaneous approvals recheck the patch against the latest workspace contents', async t => {
+  const { service, id, workspace } = await setup(t, { provider: singleTool('apply_patch', { patch }) });
+  const file = join(workspace, 'note.txt');
+  await writeFile(file, 'before\n');
+  const ids = [id, (await service.createSession()).id];
+  await Promise.all(ids.map(session => service.startTurn(session, 'update note')));
+  const pending = await Promise.all(ids.map(session => approval(service, session)));
+  await Promise.all(ids.map((session, i) => service.approve(session, pending[i]!.id, true)));
+  await until(() => !service.activity().length);
+  const snapshots = await Promise.all(ids.map(session => service.session(session)));
+  assert.equal(snapshots.flatMap(s => s.events).filter(e => e.type === 'files.changed').length, 1);
+  assert.equal(snapshots.filter(s => JSON.stringify(s.events).includes('File changed since patch preview')).length, 1);
+  assert.equal(await readFile(file, 'utf8'), 'after\n');
 });
 
 test('activity tracks running commands and pending wakes without any session subscription', async t => {
@@ -184,11 +212,9 @@ test('activity tracks running commands and pending wakes without any session sub
   await assert.rejects(service.deleteSession(id), { code: 'session_busy' });
   const held = await service.startTurn(other.id, 'hold workspace');
   await writeFile(join(workspace, 'release'), '');
-  await until(() => service.activity().some(row => row.sessionId === id && row.wakePending && !row.jobs));
+  await until(() => !service.activity().some(row => row.sessionId === id));
   assert.ok(activity.some(rows => rows.some(row => row.sessionId === id && row.wakePending)));
-  await assert.rejects(service.archiveSession(id), { code: 'session_busy' });
-  await service.cancelTurn(other.id, held.id);
-  await until(() => !service.activity().length);
+  assert.deepEqual((await service.session(other.id)).turn, held);
   const finished = await service.session(id);
   assert.equal(finished.jobs?.[0]?.status, 'succeeded');
   assert.equal(finished.events.filter(e => e.type === 'turn.started' && e.trigger === 'job').length, 1);
@@ -200,6 +226,8 @@ test('activity tracks running commands and pending wakes without any session sub
   assert.equal(history.list(id).length, 1);
   await service.deleteSession(id);
   assert.deepEqual(history.list(id), []);
+  await service.cancelTurn(other.id, held.id);
+  await until(() => !service.activity().length);
   assert.deepEqual(activity.at(-1), []);
 });
 
@@ -315,12 +343,13 @@ test('session mutations respect writer locks, ownership, journal identity and st
   assert.equal((await service.session(id)).session.id, id);
 });
 
-test('questions survive reconnect and resume exactly once with ordered, validated answers', async t => {
+test('parallel questions survive reconnect and resume only their own session with validated answers', async t => {
   const { service, id } = await setup(t, { config: { ...defaults, approval: 'read-only' } });
   const other = await service.createSession();
-  const turn = await service.startTurn(id, '/ask');
-  await until(() => service.activity()[0]?.questions === 1);
+  const [turn, parallel] = await Promise.all([service.startTurn(id, '/ask'), service.startTurn(other.id, '/ask')]);
+  await until(() => service.activity().filter(item => item.questions === 1).length === 2);
   const request = (await service.session(id)).questions![0]!;
+  const secondRequest = (await service.session(other.id)).questions![0]!;
   assert.equal(request.turnId, turn.id);
   assert.equal(service.activity()[0]?.approvals, 0);
   request.questions[0]!.options![0]!.label = 'tampered';
@@ -341,8 +370,13 @@ test('questions survive reconnect and resume exactly once with ordered, validate
   const answers = [{ selected: ['中文'] }, multi, free];
   await service.answerQuestion(id, request.id, answers);
   await assert.rejects(service.answerQuestion(id, request.id, null), { status: 409, code: 'stale_question' });
-  await until(() => !service.activity().length);
+  await until(() => !service.activity().some(item => item.sessionId === id));
   unsubscribe();
+  assert.deepEqual((await service.session(other.id)).turn, parallel);
+  assert.deepEqual((await service.session(other.id)).questions, [secondRequest]);
+  await service.answerQuestion(other.id, secondRequest.id, null);
+  await until(() => !service.activity().length);
+  assert.doesNotMatch(JSON.stringify((await service.session(other.id)).events), /自定义内容/);
   const snapshot = await service.session(id);
   assert.deepEqual(snapshot.turn, { id: turn.id, status: 'completed' });
   assert.ok(frames.some(f => f.type === 'state' && !f.questions?.length));

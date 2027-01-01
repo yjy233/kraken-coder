@@ -1,4 +1,8 @@
-import { useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { safeMarkdown } from './SafeMarkdown.js';
+import { pretty } from './session.js';
 import {
   ArrowRight, ArrowUp, Bot, Check, ChevronRight, CircleAlert, CircleCheck, Clock3, CornerDownRight, FolderSearch,
   Inbox, LoaderCircle, MessageSquarePlus, Network, Play, Square, Wrench, X,
@@ -13,6 +17,9 @@ const statuses = {
 };
 const mailKinds = { task: '任务', message: '消息', result: '结果', error: '错误', cancelled: '停止' };
 type Props = { run: AgentRun; workspace: Workspace };
+export const AgentSelection = createContext<{
+  selected?: AgentView; inspect(run: AgentRun, agent: AgentView): void;
+}>({ inspect() {} });
 
 function State({ status }: { status: AgentView['status'] }) {
   const Icon = { running: LoaderCircle, waiting: Clock3, completed: CircleCheck, failed: CircleAlert,
@@ -67,40 +74,75 @@ export function AgentDetails({ agent, run }: { agent: AgentView; run: AgentRun }
   const turns = run.executions(agent.id);
   return <div className="agent-detail">
     <code className="agent-path">{agent.path}</code>
-    {turns.map(({ agent: turn, tools }, index) => <div key={turn.turnId} className="agent-turn" data-turn-id={turn.turnId}>
+    {turns.map(({ agent: turn, trace }, index) => <div key={turn.turnId} className="agent-turn" data-turn-id={turn.turnId}>
       {turns.length > 1 && <div className="agent-turn-caption">
         <strong>第 {index + 1} 轮</strong><State status={turn.status} />
       </div>}
-      <p>{turn.task}</p>
-      {tools.length > 0 && <div className="agent-tools">{tools.map(tool => <div key={tool.callId} title={tool.callId}>
-        <CornerDownRight /><code className="ellipsis">{tool.name}</code><State status={tool.status} />
-      </div>)}</div>}
+      <p className="agent-task">{turn.task}</p>
+      {trace.items.map((item, i) => {
+        if (item.kind === 'tool') return <div className="agent-tools" key={i}>
+          <details><summary><CornerDownRight /><code className="ellipsis">{item.name}</code>
+            <State status={item.status === 'pending' ? 'running' : item.status} /><ChevronRight className="caret" /></summary>
+            {item.args && <><strong>参数</strong><pre>{pretty(item.args)}</pre></>}
+            {item.result && <><strong>返回</strong><pre>{pretty(item.result)}</pre></>}
+          </details>
+        </div>;
+        if (item.kind === 'reasoning') return <details className="agent-reason" key={i} open={item.streaming}>
+          <summary><ChevronRight className="caret" />模型思考</summary><p>{item.text}</p>
+        </details>;
+        if (!item.streaming && i === trace.items.length - 1 && turn.result?.trim() === item.text.trim()) return null;
+        return <div key={i} className={'agent-output' + (item.streaming ? ' streaming' : '')}>
+          <Markdown remarkPlugins={[remarkGfm]} skipHtml components={safeMarkdown}>{item.text}</Markdown>
+        </div>;
+      })}
       {turn.result && <div className={turn.turnId === agent.turnId ? 'agent-turn-result agent-result' : 'agent-turn-result'}>
-        <strong>执行结果</strong><p>{turn.result}</p>
+        <strong>执行结果</strong><Markdown remarkPlugins={[remarkGfm]} skipHtml components={safeMarkdown}>{turn.result}</Markdown>
       </div>}
     </div>)}
   </div>;
 }
 
+export function AgentPane({ agent, close, ...props }: Props & { agent: AgentView; close(): void }) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [props.run]);
+  return <aside className="inspector agent-pane" id="agent-pane" aria-label="子 Agent 执行过程">
+    <div className="pane-head"><Bot /><strong className="ellipsis">{agent.name}</strong><State status={agent.status} />
+      <button className="icon" aria-label="关闭子 Agent 详情" onClick={close}><X /></button>
+    </div>
+    <div ref={scroll} className="agent-scroll" onScroll={({ currentTarget: el }) => {
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 42;
+    }}>
+      <AgentDetails agent={agent} run={props.run} />
+      {busyAgent(agent) && <div className="agent-last"><LoaderCircle className="spin" />
+        {agent.status === 'waiting' ? '等待消息' : '正在执行…'}</div>}
+    </div>
+    <Controls {...props} agent={agent} />
+  </aside>;
+}
+
 function Branch({ node, ...props }: Props & { node: AgentNode }) {
   const { agent, children } = node;
-  const [expanded, setExpanded] = useState(false);
+  const { selected, inspect } = useContext(AgentSelection);
   const tools = Array.from(props.run.tools.values()).filter(tool => tool.agentId === agent.id);
   const latest = tools.at(-1);
   const Icon = agent.role === 'explorer' ? FolderSearch : Wrench;
   return <li>
-    <div className="agent-entry">
-      <button className="agent-heading" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+    <div className="agent-entry" onClick={event => {
+      if (!(event.target as Element).closest('.agent-controls') && !window.getSelection()?.toString()) inspect(props.run, agent);
+    }}>
+      <button className="agent-heading" aria-controls="agent-pane" aria-pressed={selected === agent} title="在右侧查看执行过程">
         <span className={'agent-symbol ' + agent.role}><Icon /></span>
         <strong className="ellipsis" title={agent.path}>{agent.name}</strong>
         <span className="agent-role">{agent.role === 'explorer' ? '只读探索' : '执行任务'}</span>
         <State status={agent.status} /><ChevronRight className="caret" />
       </button>
       <div className="agent-info">
-        {expanded ? <AgentDetails agent={agent} run={props.run} /> : <>
-          <p className="clamp" title={agent.task}>{agent.task}</p>
-          {latest && <div className="agent-last"><Wrench />{tools.length} 次工具调用 · <code className="ellipsis">{latest.name}</code></div>}
-        </>}
+        <p className="clamp" title={agent.task}>{agent.task}</p>
+        {latest && <div className="agent-last"><Wrench />{tools.length} 次工具调用 · <code className="ellipsis">{latest.name}</code></div>}
         <Controls {...props} agent={agent} />
       </div>
     </div>

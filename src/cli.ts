@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   if (flags.help || command === 'help') { console.log(help); return; }
   const emit: Emit = event => {
     if (flags.json) console.log(JSON.stringify(event));
-    else if (flags.trace && !['message', 'instructions.snapshot', 'model.delta'].includes(event.type)) console.error(JSON.stringify(event));
+    else if (flags.trace && !['message', 'instructions.snapshot', 'model.delta', 'agent.progress', 'agent.delta'].includes(event.type)) console.error(JSON.stringify(event));
   };
   // 教学验收和 demo 永远忽略本地密钥、线上配置，确保可重复、离线。
   if (command === 'check') {

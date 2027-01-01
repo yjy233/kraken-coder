@@ -93,7 +93,7 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
   let store: SessionStore | undefined;
   const emit: Emit = event => {
     // delta 是临时显示事件；完成后的 assistant 才是模型上下文和持久化依据。
-    if (event.type !== 'model.delta') store?.append(event);
+    if (event.type !== 'model.delta' && event.type !== 'agent.delta') store?.append(event);
     options.emit?.(event);
   };
   const provider = options.provider ?? createProvider(config, emit, apiKey);

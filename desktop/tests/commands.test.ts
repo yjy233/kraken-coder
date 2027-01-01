@@ -28,6 +28,8 @@ test('file paths, unknown commands, slash-like prose and Demo inputs still reach
 });
 
 test('palette matches command prefixes only, gives Demo-specific options and completes arguments', () => {
+  assert.equal(parseCommand('/canvas', true), undefined);
+  assert.equal(parseCommand('/canvas')?.name, '/canvas');
   assert.equal(commands(false).some(([name]) => name === '/files'), false);
   assert.deepEqual(suggestions('/fi', true).map(([name]) => name), ['/files', '/fix']);
   assert.deepEqual(suggestions('/fi', false), []);

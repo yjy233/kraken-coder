@@ -66,7 +66,25 @@ export async function preparePatch(workspace: Workspace, patch: string, replace:
   return changes;
 }
 
+// Sessions have separate runtimes. Serialize only the final recheck and write
+// within this process, so one pending approval cannot stall other sessions.
+const writes = new Map<string, Promise<void>>();
 export async function applyChanges(workspace: Workspace, changes: Change[], signal: AbortSignal): Promise<string[]> {
+  signal.throwIfAborted();
+  const previous = writes.get(workspace.root);
+  let release!: () => void;
+  const current = new Promise<void>(resolve => { release = resolve; });
+  writes.set(workspace.root, current);
+  try {
+    await previous;
+    return await commitChanges(workspace, changes, signal);
+  } finally {
+    release();
+    if (writes.get(workspace.root) === current) writes.delete(workspace.root);
+  }
+}
+
+async function commitChanges(workspace: Workspace, changes: Change[], signal: AbortSignal): Promise<string[]> {
   // 审批期间用户可能改了文件：全部预检后才开始写。
   for (const c of changes) {
     signal.throwIfAborted();

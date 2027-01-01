@@ -1,0 +1,66 @@
+.kc-graph {
+  color: #223147; background: #fafbfd; white-space: normal; overflow: hidden;
+  border: 1px solid #dfe5ef; border-radius: 12px; line-height: 1.45; isolation: isolate;
+}
+.kc-graph-view {
+  display: block; width: 100%; height: auto; min-height: 150px; max-height: min(41vh, 375px);
+  background: radial-gradient(circle at 1px 1px, #d7dfea .8px, transparent 1px) 0 0 / 18px 18px;
+  cursor: grab; touch-action: none; user-select: none;
+}
+.canvas-dialog .kc-graph-view { max-height: 67vh; min-height: 280px; }
+.kc-graph-view:active { cursor: grabbing; }
+.kc-graph-view:focus-visible { outline: 2px solid #7292e7; outline-offset: -2px; }
+.kc-graph-empty { padding: 42px 16px; text-align: center; color: #64748b; font-size: 14px; }
+.kc-graph-body {
+  box-sizing: border-box; width: 100%; height: 100%; overflow: auto; border-radius: 10px;
+  font: 15px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; scrollbar-width: thin;
+}
+.kc-graph-node[data-type="text"] .kc-graph-body { cursor: text; user-select: text; padding: 12px 15px; }
+.kc-graph-body > :is(.answer, .canvas-document) { margin: 0; padding: 0; }
+.kc-graph-body :is(h1,h2,h3,h4,p,li,ol,ul,pre) { margin-block: 0 .5em; }
+.kc-graph-body :is(h1,h2,h3,h4) { font-size: 1.2em; }
+.kc-graph-body > :first-child > :first-child { margin-top: 0; }
+.kc-graph-body > :last-child > :last-child { margin-bottom: 0; }
+.kc-graph-group-label { font: 600 16px/26px system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kc-graph-edge { pointer-events: none; }
+.kc-graph-edge-label {
+  paint-order: stroke; stroke: white; stroke-width: 6; stroke-linejoin: round;
+  fill: #475569; font: 500 14px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central;
+}
+.kc-graph-link, .kc-graph-node[data-type="file"] .kc-graph-body:has(.kc-graph-name) {
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+  text-align: left; white-space: normal; gap: 5px; padding: 10px 14px; width: 100%; height: 100%;
+}
+.kc-graph-link { border: 0; border-radius: 10px; background: transparent; color: #2552ac; cursor: pointer; }
+.kc-graph-link:not(:disabled):hover { background: #436fec15; }
+.kc-graph-link:focus-visible { outline: 2px solid #5277cb; outline-offset: -3px; }
+.kc-graph-link:disabled { color: #748094; cursor: default; }
+.kc-graph-name, .kc-graph-detail {
+  width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none;
+}
+.kc-graph-name { font-size: 16px; font-weight: 600; }
+.kc-graph-detail { font-size: 13px; color: #687891; unicode-bidi: isolate; direction: ltr; }
+.kc-graph-bg, .kc-graph-media { position: relative; width: 100%; height: 100%; }
+.kc-graph-bg canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.kc-graph :is(.kc-graph-bg,.kc-graph-media):has(img) :is(div,span,button):has(img) {
+  display: block; box-sizing: border-box; width: 100%; height: 100%; padding: 0; margin: 0;
+  border: none; background: transparent; border-radius: 0; box-shadow: none;
+}
+.kc-graph :is(.kc-graph-bg,.kc-graph-media) img {
+  width: 100%; height: 100%; max-height: none; object-fit: contain; display: block;
+}
+.kc-graph .kc-graph-bg[data-style="cover"] img { object-fit: cover; }
+.kc-graph-bg:has(canvas) img { opacity: 0; }
+.kc-graph :is(.kc-graph-bg,.kc-graph-media) :is(.chat-image-title,.image-heading) { display: none; }
+.kc-graph-controls {
+  display: flex; justify-content: flex-end; gap: 3px; align-items: center;
+  padding: 6px 9px; background: white; border-top: 1px solid #e6eaf1;
+}
+.kc-graph-controls output { color: #52637a; font-size: 12px; min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+.kc-graph-controls button {
+  display: inline-flex; align-items: center; justify-content: center; height: 26px;
+  font: 500 17px system-ui, sans-serif; background: #f3f6fa; border: 0;
+  border-radius: 6px; padding: 0 8px; cursor: pointer; color: #384964;
+}
+.kc-graph-controls button:last-child { font-size: 12px; margin-left: 6px; }
+.kc-graph-controls button:hover { background: #e5edfa; }

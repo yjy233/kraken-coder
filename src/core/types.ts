@@ -28,10 +28,10 @@ export interface Message {
   responseItems?: Record<string, unknown>[];
 }
 export interface Schema {
-  type: 'object' | 'string' | 'integer' | 'boolean' | 'array';
+  type?: 'object' | 'string' | 'integer' | 'boolean' | 'array';
   properties?: Record<string, Schema>;
   required?: string[];
-  additionalProperties?: false;
+  additionalProperties?: boolean;
   items?: Schema;
   enum?: string[];
   maxLength?: number;

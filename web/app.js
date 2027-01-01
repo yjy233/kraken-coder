@@ -1,7 +1,9 @@
 import { classifyImage } from '/images.js';
-import { parseCanvas, canvasImage, canvasLinks, mountCanvas } from '/canvas.js';
+import { parseCanvas, canvasFence, canvasImage, canvasLinks, canvasUrl, mountCanvas } from '/canvas.js';
+import { renderWidget } from '/canvas-widgets.js';
+import { canvasPicker } from '/canvas-viewer.js';
 import { AgentClient } from '/client.js';
-import { projectAgents, visibleItem, busyAgent, agentLabels } from '/agents.js';
+import { projectAgents, visibleItem, busyAgent, agentLabels, appendAgentDelta } from '/agents.js';
 
 const $ = id => document.getElementById(id);
 const selectionKey = 'kraken.server.session';
@@ -84,6 +86,44 @@ function configure(info) {
   if (info.provider === 'demo') text('composer-caption', '离线 Demo 可用 /image 路径、/canvas、/ask、/agents、/files、/read 或 /search。');
   $('composer-caption').hidden = info.provider !== 'demo';
 }
+// Keep one event stream, for the foreground conversation. Summaries for other
+// sessions must never replace this session's controls, turn ID or transcript.
+let activity = new Map(), checkingActivity = false;
+function syncSessionActivity() {
+  if (state.selectedId && state.connection === 'live') {
+    const here = {
+      running: isRunning(), approvals: state.approvals.length, questions: state.questions.length,
+      inputs: state.inputs.length, jobs: state.jobs.filter(j => j.status === 'running').length,
+      wakePending: state.jobs.some(j => j.wake_pending),
+    };
+    if (Object.values(here).some(Boolean)) activity.set(state.selectedId, here);
+    else activity.delete(state.selectedId);
+  }
+  for (const row of $('session-list').querySelectorAll('.session-row')) {
+    const status = activity.get(row.dataset.id);
+    const badge = row.querySelector('.session-activity'), more = row.querySelector('.session-more');
+    const waiting = status?.approvals || status?.questions;
+    badge.hidden = !status;
+    badge.classList.toggle('waiting', !!waiting);
+    const label = !status ? '' : status.approvals ? '待审批' : status.questions ? '待回答' :
+      status.running ? '运行中' : status.jobs ? '后台运行' : status.inputs ? '待发送' : '待唤醒';
+    if (badge.textContent !== label) badge.textContent = label;
+    more.disabled = !state.connected || !!status;
+    more.title = status ? '请先完成任务并处理待发消息' : '会话操作';
+  }
+}
+async function refreshActivity() {
+  if (checkingActivity || !state.connected || document.hidden) return;
+  checkingActivity = true;
+  try {
+    const info = state.info, generation = state.generation, sessions = await state.client.activity();
+    if (info !== state.info || !state.connected || generation !== state.generation) return;
+    activity = new Map(sessions.map(item => [item.sessionId, item]));
+    syncSessionActivity();
+  } catch { /* Leave the last known status intact until the next refresh. */ }
+  finally { checkingActivity = false; }
+}
+setInterval(refreshActivity, 2500);
 function renderSessions() {
   text('session-count', String(state.sessions.length));
   const list = $('session-list');
@@ -104,18 +144,17 @@ function renderSessions() {
     }
     button.addEventListener('click', () => { void selectSession(session.id); closeMobileNav(); });
     const row = node('div', 'session-row');
+    row.dataset.id = session.id;
+    button.append(node('span', 'session-activity'));
     const more = node('button', 'icon-button session-more', '•••');
     more.type = 'button';
     more.setAttribute('aria-haspopup', 'dialog');
     more.setAttribute('aria-label', '会话操作 · ' + button.title);
-    const busy = session.id === state.selectedId && (isRunning() || state.inputs.length ||
-      state.jobs.some(job => job.status === 'running' || job.wake_pending));
-    more.disabled = !state.connected || !!busy;
-    more.title = busy ? '请先完成任务并处理待发消息' : '会话操作';
     more.addEventListener('click', () => openSessionActions(session));
     row.append(button, more);
     list.append(row);
   }
+  syncSessionActivity();
   text('session-title', state.sessions.find(s => s.id === state.selectedId)?.title || '新任务');
   text('current-session-id', state.selectedId || '尚未建立会话');
   $('copy-session-id').disabled = !state.selectedId;
@@ -277,13 +316,116 @@ function renderJobs() {
   });
   $('job-list').replaceChildren(...rows);
 }
-let agentView = projectAgents([], null), renderedAgents, agentGeneration, agentTarget;
+let agentView = projectAgents([], null), renderedAgents, renderedEvents, agentGeneration, agentTarget;
 const drafts = new Map(), pendingAgents = new Set();
 const mailKinds = { task: '任务', message: '消息', result: '结果', error: '错误', cancelled: '已停止' };
 const draftKey = id => JSON.stringify([state.selectedId, id]);
-function agentSummary(activity) {
-  const label = activity.ids.size ? `查看 ${activity.ids.size} 个子 Agent` : '查看子 Agent';
-  return label + (activity.count ? ` · ${activity.count} 条消息` : '') + '  ›';
+const traceData = new WeakMap();
+function updateAgentTask(detail, task) {
+  const [label, prompt, trace, result] = detail.children;
+  const progress = (agentLabels[task.status] || task.status) + (task.trace.step ? ' · 第 ' + task.trace.step + ' 步' : '');
+  if (label.textContent !== progress) label.textContent = progress;
+  if (prompt.textContent !== task.task) prompt.textContent = task.task;
+  const follow = trace.clientHeight && atBottom(trace);
+  const items = task.trace.items;
+  for (const [i, entry] of items.entries()) {
+    let row = trace.children[i];
+    let previous = traceData.get(row);
+    if (previous?.kind !== entry.kind || previous?.callId !== entry.callId) {
+      const next = entry.kind === 'tool' ? toolElement({ ...entry, id: entry.callId }) :
+        entry.kind === 'reasoning' ? reasoningElement({ open: entry.streaming }) : node('div', 'agent-answer');
+      if (row) row.replaceWith(next);
+      else trace.append(next);
+      row = next;
+      previous = undefined;
+    }
+    if (entry.kind === 'tool') updateTool(row, entry, previous);
+    else if (previous?.text !== entry.text || previous?.streaming !== entry.streaming) {
+      if (entry.kind === 'reasoning') {
+        updateProse(row, { type: 'reasoning', content: entry.text, generating: entry.streaming },
+          previous && { content: previous.text, generating: previous.streaming });
+      } else {
+        renderRichText(row, entry.text);
+        row.classList.toggle('streaming-text', entry.streaming);
+      }
+    }
+    traceData.set(row, entry);
+  }
+  while (trace.childElementCount > items.length) trace.lastElementChild.remove();
+  if (follow) trace.scrollTop = trace.scrollHeight;
+  const answer = items.at(-1);
+  const output = task.result && !(answer?.kind === 'assistant' && answer.text === task.result) ? task.result : '';
+  if (result.textContent !== output) result.textContent = output;
+  result.hidden = !output;
+}
+function createAgentBranch(agent) {
+  const group = node('div', 'agent-branch');
+  const item = node('details', 'agent-item');
+  item.dataset.id = agent.id;
+  const title = node('summary');
+  title.append(node('strong', '', agent.name), node('span', 'tool-status'));
+  const actions = node('div', 'agent-actions');
+  const contact = node('button'), stop = node('button', 'agent-stop', '停止');
+  contact.type = stop.type = 'button';
+  contact.addEventListener('click', () => {
+    agentTarget = { id: agent.id, turnId: state.turn?.id, key: draftKey(agent.id) };
+    text('agent-title', '联系 ' + agent.path);
+    $('agent-input').value = drafts.get(agentTarget.key)?.value ?? '';
+    $('agent-error').hidden = true;
+    $('agent-dialog').showModal();
+    syncAgentControls();
+  });
+  stop.dataset.id = agent.id;
+  stop.addEventListener('click', () => void actOnAgent({ id: agent.id, turnId: state.turn?.id, key: draftKey(agent.id) }, 'interrupt'));
+  actions.append(contact, stop);
+  item.append(title, node('small', '', agent.path + ' · ' + (agent.role === 'worker' ? '执行' : '只读探索')),
+    actions, node('div', 'agent-tasks'));
+  group.append(item);
+  return group;
+}
+// Preserve open tools, text selections, keyboard focus and manual scroll while
+// the parent and any number of siblings stream concurrently.
+function syncAgentBranches(parent, agents, offset = 0) {
+  for (const { current: agent, tasks, children } of agents) {
+    let group = parent.children[offset++];
+    if (group?.firstElementChild?.dataset.id !== agent.id) {
+      const next = createAgentBranch(agent);
+      if (group) group.replaceWith(next);
+      else parent.append(next);
+      group = next;
+    }
+    const [summary, , actions, history] = group.firstElementChild.children;
+    const status = summary.lastElementChild;
+    if (status.textContent !== agentLabels[agent.status]) {
+      status.className = 'tool-status ' + agent.status;
+      status.textContent = agentLabels[agent.status];
+    }
+    const [contact, stop] = actions.children;
+    const available = agentView.live && agent.status !== 'closed';
+    contact.hidden = !available && !drafts.has(draftKey(agent.id));
+    contact.textContent = available ? '联系' : '查看草稿';
+    stop.hidden = !busyAgent(agent);
+    actions.hidden = contact.hidden && stop.hidden;
+    let i = 0;
+    for (const task of tasks.values()) {
+      let detail = history.children[i++];
+      if (detail?.dataset.turnId !== task.turnId) {
+        const next = node('div', 'agent-task');
+        next.dataset.turnId = task.turnId;
+        const trace = node('div', 'agent-trace');
+        trace.tabIndex = 0;
+        trace.setAttribute('aria-label', agent.name + ' 的执行过程');
+        next.append(node('small'), node('p', 'agent-prompt'), trace, node('p', 'agent-result'));
+        if (detail) detail.replaceWith(next);
+        else history.append(next);
+        detail = next;
+      }
+      updateAgentTask(detail, task);
+    }
+    while (history.childElementCount > i) history.lastElementChild.remove();
+    syncAgentBranches(group, children, 1);
+  }
+  while (parent.childElementCount > offset) parent.lastElementChild.remove();
 }
 function renderAgents() {
   const { agents, roots, mail, path } = agentView;
@@ -295,53 +437,17 @@ function renderAgents() {
     $('agent-input').value = '';
     $('agent-mailbox').open = false;
     list.replaceChildren();
-  } else if (renderedAgents?.lastEvent === agentView.lastEvent && renderedAgents?.live === agentView.live) {
-    return; // Keep focus and scroll in place during unrelated model and job events.
+    renderedAgents = null;
+  } else if (renderedEvents === state.events && renderedAgents?.lastEvent === agentView.lastEvent && renderedAgents?.live === agentView.live) {
+    return;
   }
+  const updateMail = !renderedAgents || renderedAgents.lastMailEvent !== agentView.lastMailEvent;
   renderedAgents = agentView;
+  renderedEvents = state.events;
   $('agent-section').hidden = !agents.size && !mail.size;
-  const opened = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.id));
-  function branch({ current: agent, tasks, children }) {
-    const group = node('div', 'agent-branch');
-    const item = node('details', 'agent-item');
-    item.dataset.id = agent.id;
-    item.open = opened.has(agent.id);
-    const title = node('summary');
-    title.append(node('strong', '', agent.name), node('span', 'tool-status ' + agent.status, agentLabels[agent.status]));
-    item.append(title, node('small', '', agent.path + ' · ' + (agent.role === 'worker' ? '执行' : '只读探索')));
-    for (const task of tasks.values()) {
-      const detail = node('div', 'agent-task');
-      detail.append(node('p', '', task.task));
-      for (const tool of task.tools.values()) detail.append(node('code', '', tool.name + ' · ' + agentLabels[tool.status]));
-      if (task.result) detail.append(node('p', 'agent-result', task.result));
-      item.append(detail);
-    }
-    const actions = node('div', 'agent-actions');
-    if ((agentView.live && agent.status !== 'closed') || drafts.has(draftKey(agent.id))) {
-      const contact = node('button', '', agentView.live && agent.status !== 'closed' ? '联系' : '查看草稿');
-      contact.type = 'button';
-      contact.addEventListener('click', () => {
-        agentTarget = { id: agent.id, turnId: state.turn?.id, key: draftKey(agent.id) };
-        text('agent-title', '联系 ' + agent.path);
-        $('agent-input').value = drafts.get(agentTarget.key)?.value ?? '';
-        $('agent-error').hidden = true;
-        $('agent-dialog').showModal();
-        syncAgentControls();
-      });
-      actions.append(contact);
-    }
-    if (busyAgent(agent)) {
-      const stop = node('button', 'agent-stop', '停止');
-      stop.type = 'button';
-      stop.dataset.id = agent.id;
-      stop.addEventListener('click', () => void actOnAgent({ id: agent.id, turnId: state.turn?.id, key: draftKey(agent.id) }, 'interrupt'));
-      actions.append(stop);
-    }
-    if (actions.childElementCount) item.append(actions);
-    group.append(item, ...children.map(branch));
-    return group;
-  }
-  list.replaceChildren(...roots.map(branch));
+  syncAgentBranches(list, roots);
+  syncAgentControls();
+  if (!updateMail) return;
   $('agent-mailbox').hidden = !mail.size;
   const received = [...mail.values()].filter(item => item.received).length;
   text('agent-mail-count', `消息箱 · ${received}/${mail.size} 已送达`);
@@ -351,7 +457,6 @@ function renderAgents() {
       node('small', '', mailKinds[item.kind] + ' · ' + (item.received ? '已送达' : '待接收')), node('p', '', item.text));
     return row;
   }));
-  syncAgentControls();
 }
 function canAct(target) {
   const agent = agentView.agents.get(target.id)?.current;
@@ -541,15 +646,38 @@ function inlineImages(block, value) {
   if (start) block.replaceChildren(fragment, value.slice(start));
 }
 
+// Only a matching, standalone closing fence can activate a Canvas. Keep partial
+// code and nested examples (e.g. triple ticks in a four-tick block) inert.
+function* proseParts(content) {
+  let offset = 0, fence;
+  for (const match of content.matchAll(/^ {0,3}(`{3,}|~{3,})([^\n]*)/gm)) {
+    const [, marker, info] = match;
+    if (!fence) {
+      if (marker.startsWith('`') && info.includes('`')) continue;
+      if (match.index > offset) yield { value: content.slice(offset, match.index) };
+      fence = { marker, language: info.trim(), code: true };
+      offset = match.index + match[0].length + 1;
+    } else if (marker.startsWith(fence.marker) && !info.trim()) {
+      yield { ...fence, closed: true, value: content.slice(offset, match.index).replace(/\r?\n$/, '') };
+      fence = undefined;
+      offset = match.index + match[0].length;
+    }
+  }
+  if (fence || offset < content.length) yield { ...fence, value: content.slice(offset) };
+}
+
 // Keep existing text and code nodes attached so selections and code scrollbars survive a delta.
-function renderRichText(container, content, images = false) {
-  const parts = content.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/g);
+function renderRichText(container, content, images = false, canvas = false) {
   let count = 0;
-  for (const [index, part] of parts.entries()) {
-    if (!part) continue;
-    const code = index % 2 === 1;
-    const value = code ? part.slice(part.indexOf('\n') + 1).replace(/\n?```$/, '') : part;
+  for (const { code, language, closed, value } of proseParts(content)) {
     let block = container.children[count++];
+    const card = canvas && closed && canvasFence(language, value);
+    if (card) {
+      const next = canvasElement(card);
+      if (block) block.replaceWith(next);
+      else container.append(next);
+      continue;
+    }
     if (block?.localName !== (code ? 'pre' : 'span')) {
       const next = code ? node('pre', 'code-block') : node('span');
       if (code) next.append(node('code'));
@@ -582,6 +710,9 @@ function pretty(value) {
   if (typeof value !== 'string') return JSON.stringify(value, null, 2) ?? '';
   try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
 }
+// Tool calls are immutable throughout a subscription. Reuse their validated
+// cards when a sibling streams, and let the cache expire with the transcript.
+const canvasCalls = new WeakMap();
 function buildItems(streamedReply) {
   let modelStart, submitted, grouped = false;
   agentView = projectAgents(state.events, state.turn);
@@ -601,7 +732,12 @@ function buildItems(streamedReply) {
     if (activity) {
       grouped = true;
       for (const tool of tools.values()) tool.grouped = true;
-      items.push({ type: 'agents', id: index, content: agentSummary(activity) });
+      if (!activity.tasks.size) items.push({ type: 'agents', id: index, content: '查看子 Agent 消息  ›' });
+      for (const [agentId, task] of activity.tasks) {
+        const progress = task.trace.step ? ' · 第 ' + task.trace.step + ' 步' : '';
+        items.push({ type: 'agents', id: index + ':' + agentId, agentId, turnId: task.turnId,
+          content: '子 Agent · ' + task.name + ' · ' + agentLabels[task.status] + progress + '  ›', task: task.task, path: task.path });
+      }
     }
     if (event.type === 'turn.input') {
       submitted = event.content;
@@ -630,6 +766,7 @@ function buildItems(streamedReply) {
         if (message.content) items.push({ type: 'message', id, role: 'assistant', content: message.content });
         for (const call of message.toolCalls || []) {
           const tool = getTool(call.id, call.name); tool.name = call.name; tool.args = call.arguments;
+          if (call.name === 'render_canvas') tool.call = call;
         }
       }
       if (message.role === 'tool') {
@@ -652,8 +789,9 @@ function buildItems(streamedReply) {
         if (ok && typeof result?.path === 'string') { item.type = 'image'; item.image = result; }
       } catch { /* Keep the original tool card if the receipt cannot be read. */ }
     }
-    if (item.name !== 'render_canvas') continue;
-    const card = parseCanvas(item.args);
+    if (item.name !== 'render_canvas' || !item.call) continue;
+    if (!canvasCalls.has(item.call)) canvasCalls.set(item.call, parseCanvas(item.args));
+    const card = canvasCalls.get(item.call);
     if (card) { item.type = 'canvas'; item.card = card; }
   }
   return { items: items.filter(visibleItem), nextReplyId: modelStart };
@@ -678,7 +816,7 @@ function toolElement(tool) {
   return card;
 }
 function updateTool(card, tool, previous) {
-  const labels = { pending: '待执行', running: isRunning() ? '执行中' : '未收到结果', completed: '已完成', failed: '未成功' };
+  const labels = { pending: '待执行', running: isRunning() ? '执行中' : '未收到结果', completed: '已完成', failed: '未成功', interrupted: '已中断' };
   const status = card.querySelector('.tool-status');
   if (status.textContent !== labels[tool.status]) {
     status.className = `tool-status ${tool.status}`;
@@ -716,13 +854,87 @@ function liveItems() {
   }
   return items;
 }
-function canvasElement(card) {
+function openCanvasUrl(value) {
+  const url = canvasUrl(value);
+  if (url) window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+// A small Markdown subset for notes and graph nodes. Never interpret raw HTML,
+// fenced examples or arbitrary URLs as browser markup.
+function canvasMarkdown(content) {
+  const doc = node('div', 'canvas-document');
+  let images = 0;
+  function inline(block, text) {
+    const tokens = /(`[^\n`]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)|(!?)\[([^\]\n]{0,300})\]\((?:<([^>\n]+)>|([^\s()]+))\)/g;
+    let offset = 0;
+    for (const m of text.matchAll(tokens)) {
+      block.append(text.slice(offset, m.index));
+      if (m[1]) {
+        const tag = m[1][0] === '`' ? 'code' : m[1][0] === '~' ? 'del' : m[1].startsWith('**') ? 'strong' : 'em';
+        const length = tag === 'code' || tag === 'em' ? 1 : 2;
+        block.append(node(tag, '', m[1].slice(length, -length)));
+      } else {
+        const src = m[4] || m[5], url = canvasUrl(src);
+        if (m[2] && images++ < 16) block.append(imageElement(src, m[3], true));
+        else if (!m[2] && url) {
+          const link = node('button', 'kc-open', m[3] || url);
+          link.type = 'button';
+          link.title = url;
+          link.onclick = e => { if (e.isTrusted) openCanvasUrl(url); };
+          block.append(link);
+        } else block.append(m[0]);
+      }
+      offset = m.index + m[0].length;
+    }
+    block.append(text.slice(offset));
+  }
+  for (const { code, value } of proseParts(content)) {
+    if (code) { doc.append(node('pre', 'code-block', value)); continue; }
+    let group;
+    for (const line of value.split(/\r?\n/)) {
+      if (!line.trim()) { group = undefined; continue; }
+      const prefix = line.match(/^ {0,3}(#{1,6}|>|[-+*]|\d+[.)])\s+/)?.[1];
+      const tag = !prefix ? 'p' : prefix[0] === '#' ? 'h' + prefix.length :
+        prefix === '>' ? 'blockquote' : /\d/.test(prefix) ? 'ol' : 'ul';
+      if (group?.localName !== tag || tag.startsWith('h')) {
+        group = node(tag);
+        doc.append(group);
+      }
+      let block = group;
+      if (tag === 'ol' || tag === 'ul') { block = node('li'); group.append(block); }
+      else if (group.childNodes.length) group.append(node('br'));
+      inline(block, prefix ? line.trimStart().slice(prefix.length).trimStart() : line);
+    }
+  }
+  return doc;
+}
+
+function openCanvasViewer() {
+  const dialog = node('dialog', 'kc-viewer'), header = node('header');
+  dialog.setAttribute('aria-label', 'Canvas 预览');
+  const close = node('button', '', '关闭');
+  close.type = 'button';
+  close.onclick = () => dialog.close();
+  header.append(node('strong', '', 'Canvas 预览'), close);
+  const body = node('div', 'kc-viewer-body'), editor = node('div', 'kc-editor'), result = node('div', 'kc-result');
+  result.append(node('div', 'kc-empty', '选择示例、打开文件或粘贴 JSON 以预览画布。'));
+  editor.append(canvasPicker(card => result.replaceChildren(canvasElement(card))));
+  body.append(editor, result);
+  dialog.append(header, body);
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function canvasElement(card, expanded = false) {
   const section = node('section', 'canvas-preview');
   const header = node('header');
   const title = node('strong', '', card.title);
   const mode = node('button', '', '源码');
   const copy = node('button', '', '复制');
-  const expand = node('button', '', '放大');
+  const expand = node('button', '', expanded ? '关闭' : '放大');
+  title.title = card.title;
+  mode.type = copy.type = expand.type = 'button';
   header.append(title, node('small', '', card.language || card.format.toUpperCase()), mode, copy, expand);
   const body = node('div', 'canvas-body');
   const source = node('pre', 'canvas-source', card.content);
@@ -730,7 +942,11 @@ function canvasElement(card) {
   const links = canvasLinks(card);
   const image = links ? undefined : canvasImage(card);
   const failed = () => body.replaceChildren(node('p', '', '预览失败，请查看源码。'));
-  if (links) {
+  if (card.widget) {
+    body.append(renderWidget(card, {
+      openUrl: openCanvasUrl, image: imageElement, markdown: canvasMarkdown, embed: canvasElement,
+    }));
+  } else if (links) {
     const view = node('div', 'canvas-page');
     const frame = node('iframe', 'canvas-html');
     const hint = node('div', 'canvas-link-hint');
@@ -739,7 +955,7 @@ function canvasElement(card) {
     frame.title = card.title;
     frame.setAttribute('sandbox', 'allow-same-origin');
     frame.onload = () => {
-      if (!mountCanvas(frame, links, url => window.open(url, '_blank', 'noopener,noreferrer'),
+      if (!mountCanvas(frame, links, openCanvasUrl,
         url => { address.textContent = url; })) failed();
     };
     frame.onerror = failed;
@@ -751,7 +967,7 @@ function canvasElement(card) {
     img.alt = card.title; img.draggable = false;
     img.onerror = failed;
     img.src = image; body.append(img);
-  } else if (card.format === 'markdown') renderRichText(body, card.content);
+  } else if (card.format === 'markdown') body.append(canvasMarkdown(card.content));
   else { body.append(node('pre', '', card.content)); mode.hidden = true; }
   mode.onclick = () => { body.hidden = !body.hidden; source.hidden = !body.hidden; mode.textContent = source.hidden ? '源码' : '预览'; };
   copy.onclick = async () => {
@@ -760,10 +976,10 @@ function canvasElement(card) {
     setTimeout(() => { copy.textContent = '复制'; }, 1500);
   };
   expand.onclick = () => {
-    if (section.closest('dialog')) { section.closest('dialog').close(); return; }
+    if (expanded) { section.closest('dialog').close(); return; }
     const dialog = node('dialog', 'canvas-dialog');
-    const enlarged = canvasElement(card);
-    enlarged.querySelector('header button:last-child').textContent = '关闭';
+    dialog.setAttribute('aria-label', card.title);
+    const enlarged = canvasElement(card, true);
     if (body.hidden) enlarged.querySelector('header button').click();
     dialog.append(enlarged); section.append(dialog);
     dialog.onclose = () => dialog.remove();
@@ -779,13 +995,21 @@ function createRow(item) {
   if (item.type === 'message') return messageElement(item);
   if (item.type === 'tool') return toolElement(item);
   if (item.type === 'agents') {
-    const button = node('button', 'agent-link', item.content);
+    const button = node('button', 'agent-link');
     button.type = 'button';
     button.setAttribute('aria-controls', 'agent-section');
+    button.dataset.id = item.agentId || '';
+    button.append(node('strong', '', item.content));
+    if (item.task) button.append(node('span', '', item.task));
+    if (item.path) button.title = item.path;
     button.addEventListener('click', () => {
       if ($('inspector').hidden) $('inspector-toggle').click();
-      $('agent-section').focus({ preventScroll: true });
-      $('agent-section').scrollIntoView({ block: 'nearest' });
+      const card = [...$('agent-list').querySelectorAll('.agent-item')].find(el => el.dataset.id === button.dataset.id);
+      if (card) card.open = true;
+      const task = [...(card?.querySelectorAll('.agent-task') ?? [])].find(el => el.dataset.turnId === button.dataset.turnId);
+      const target = task || card || $('agent-section');
+      (task?.querySelector('.agent-trace') || card?.firstElementChild || target).focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'start' });
     });
     return button;
   }
@@ -801,7 +1025,8 @@ function updateProse(element, item, previous) {
   if (item.content !== previous?.content || (previous?.streaming && !item.streaming)) {
     const body = item.type === 'reasoning' && element.querySelector('.reasoning-body');
     const follow = body && element.open && atBottom(body);
-    renderRichText(prose, item.content, item.type === 'message' && !item.streaming);
+    const complete = item.type === 'message' && !item.streaming;
+    renderRichText(prose, item.content, complete, complete && item.role === 'assistant');
     if (follow) body.scrollTop = body.scrollHeight;
   }
   if (item.type === 'reasoning' && (!previous || item.generating !== previous.generating)) {
@@ -827,7 +1052,11 @@ function renderRows(items, start = 0) {
     }
     if (item.type === 'message' || item.type === 'reasoning') updateProse(element, item, previous);
     else if (item.type === 'tool') updateTool(element, item, previous);
-    else if ((item.type === 'notice' || item.type === 'agents') && previous && item.content !== previous.content) element.textContent = item.content;
+    else if (item.type === 'agents') {
+      element.dataset.turnId = item.turnId || '';
+      if (previous && item.content !== previous.content) element.firstElementChild.textContent = item.content;
+      if (previous && item.task !== previous.task && element.lastElementChild?.localName === 'span') element.lastElementChild.textContent = item.task;
+    } else if (item.type === 'notice' && previous && item.content !== previous.content) element.textContent = item.content;
     rows[index++] = { item, element };
   }
   while (rows.length > index) rows.pop().element.remove();
@@ -843,11 +1072,16 @@ function renderConversation(streamedReply) {
   renderInspector();
   renderControls();
 }
-let conversationRenderQueued = false;
-function scheduleConversationRender() {
+let conversationRenderQueued = false, agentRenderQueued = false;
+function scheduleConversationRender(agents = false) {
+  agentRenderQueued ||= agents;
   if (conversationRenderQueued) return;
   conversationRenderQueued = true;
-  requestAnimationFrame(() => { conversationRenderQueued = false; renderRows(liveItems(), historyLength); });
+  requestAnimationFrame(() => {
+    conversationRenderQueued = false;
+    if (agentRenderQueued) { agentRenderQueued = false; renderConversation(); }
+    else renderRows(liveItems(), historyLength);
+  });
 }
 function questionField(question, index) {
   const field = node('fieldset', 'question-field');
@@ -999,7 +1233,8 @@ function consumeFrame(frame, generation) {
     state.questions = frame.snapshot.questions ?? [];
     state.inputs = frame.snapshot.inputs ?? [];
     state.jobs = frame.snapshot.jobs ?? [];
-    state.delta = ''; state.reasoningDelta = '';
+    state.delta = frame.snapshot.draft?.answer ?? '';
+    state.reasoningDelta = frame.snapshot.draft?.reasoning ?? '';
     mergeSession(frame.snapshot.session);
     render();
     return;
@@ -1023,6 +1258,9 @@ function consumeFrame(frame, generation) {
       if (frame.event.channel === 'reasoning') state.reasoningDelta += frame.event.text || '';
       else state.delta += frame.event.text || '';
       scheduleConversationRender();
+    } else if (frame.event.type === 'agent.delta') {
+      state.events = appendAgentDelta(state.events, frame.event);
+      scheduleConversationRender(true);
     } else {
       const reply = frame.event.type === 'message' && frame.event.message?.role === 'assistant' ? frame.event.message : undefined;
       const streamedReply = state.reasoningDelta ? reply : undefined;
@@ -1091,10 +1329,16 @@ function disconnect(message) {
   state.pendingApprovals.clear();
   showNotice(message); setConnection('offline'); render();
 }
+const composerDrafts = new Map();
 async function selectSession(id) {
   if (id === state.selectedId && state.stream && !state.stream.signal.aborted) return;
   state.stream?.abort();
   const generation = ++state.generation;
+  const input = $('message-input');
+  if (state.selectedId && input.value) composerDrafts.set(state.selectedId, input.value);
+  // The first send creates its session before submitting the user's text.
+  if (state.selectedId || !state.creating) input.value = composerDrafts.get(id) ?? '';
+  composerDrafts.delete(id);
   state.selectedId = id;
   state.events = []; state.turn = null; state.approvals = []; state.questions = []; state.inputs = []; state.jobs = []; state.delta = ''; state.reasoningDelta = '';
   state.submitting = false; state.cancelling = false;
@@ -1105,7 +1349,9 @@ async function selectSession(id) {
     else sessionStorage.removeItem(selectionKey);
   } catch { /* Optional preference. */ }
   setConnection(id ? 'connecting' : 'live');
+  resizeComposer();
   render();
+  void refreshActivity();
   if (!id) { state.stream = null; return; }
   const controller = new AbortController();
   state.stream = controller;
@@ -1122,6 +1368,7 @@ async function refreshModelSessions(client, info) {
 }
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden || !state.connected || modelPicker.saving) return;
+  void refreshActivity();
   const current = state.info;
   try {
     const info = await state.client.info();
@@ -1152,6 +1399,12 @@ async function sendMessage(kind) {
   const input = $('message-input');
   const message = input.value.trim();
   if (!message || !state.client || state.submitting || state.cancelling || state.connection !== 'live' || Boolean(kind) !== isRunning()) return;
+  if (message === '/canvas' && state.info?.provider !== 'demo') {
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    openCanvasViewer();
+    return;
+  }
   let generation = state.generation;
   if (!kind) transcript.scrollTop = transcript.scrollHeight;
   state.submitting = true; renderControls(); showNotice('');
@@ -1168,11 +1421,15 @@ async function sendMessage(kind) {
       await state.client.queueInput(id, previousTurnId, kind, message);
     } else {
       const turn = await state.client.startTurn(id, message);
-      if (generation !== state.generation) return;
       // The stream can finish before the command response arrives: do not rewind it.
-      if (!state.turn || state.turn.id === previousTurnId || (state.turn.id === turn.id && state.turn.status === 'running')) state.turn = turn;
+      if (generation === state.generation && (!state.turn || state.turn.id === previousTurnId ||
+          (state.turn.id === turn.id && state.turn.status === 'running'))) state.turn = turn;
     }
-    if (generation !== state.generation) return;
+    if (generation !== state.generation) {
+      if (composerDrafts.get(id)?.trim() === message) composerDrafts.delete(id);
+      void refreshActivity();
+      return;
+    }
     if (input.value.trim() === message) input.value = '';
     resizeComposer(); render();
   } catch (error) {
@@ -1228,6 +1485,7 @@ async function connect() {
     try { selected = sessionStorage.getItem(selectionKey); } catch { /* No saved selection. */ }
     if (sessions.some(session => session.id === selected)) await selectSession(selected);
     else if (sessions.length) await selectSession(sessions[0].id);
+    else void refreshActivity();
     $('message-input').focus();
   } catch (error) {
     disconnect(`连接失败：${errorText(error)}。确认本机服务已启动后，刷新页面重试。`);
@@ -1515,6 +1773,7 @@ $('follow-up-turn').addEventListener('click', () => { void sendMessage('follow_u
 $('resume-follow-ups').addEventListener('click', () => { void resumeFollowUps(); });
 $('new-session').addEventListener('click', () => { void createSession(); });
 $('top-new-session').addEventListener('click', () => { void createSession(); });
+$('open-canvas').addEventListener('click', () => { closeMobileNav(); openCanvasViewer(); });
 $('open-settings').addEventListener('click', () => { closeMobileNav(); void openSettings(); });
 $('composer-permission').addEventListener('click', () => { void openSettings(true); });
 $('settings-approval').addEventListener('change', describeApproval);

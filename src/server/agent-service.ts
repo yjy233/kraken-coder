@@ -89,6 +89,7 @@ interface QuestionWaiter { request: PendingQuestion; settle(answers: QuestionAns
 interface ApprovalWaiter { approval: PendingApproval; settle(decision: ApprovalDecision): void }
 interface LiveSession {
   turn: TurnState;
+  draft?: SessionSnapshot['draft'];
   wakingForJob?: string;
   runtime?: AgentRuntime;
   controller: AbortController;
@@ -181,7 +182,10 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
   const live = new Map<string, LiveSession>();
   const listeners = new Map<string, Set<Listener>>();
   const pausedJobWakes = new Set<string>();
-  let active: string | undefined, stopping = false;
+  // Keep ownership through terminal notifications so a reentrant observer
+  // cannot race this session's queued follow-ups or job delivery.
+  const active = new Set<string>();
+  let stopping = false;
   let closing: Promise<void> | undefined;
   const ensureOpen = (): void => {
     if (stopping) fail(503, 'stopping', 'Server is shutting down');
@@ -218,7 +222,9 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     const records = recordsFor(id), state = live.get(id);
     return {
       session: summary(id, records),
-      events: records.flatMap(r => { const event = visible(r.event); return event ? [event] : []; }),
+      events: records.flatMap(r => { const event = visible(r.event); return event ? [event] : []; })
+        .concat(state?.runtime?.pendingDeltas() ?? []),
+      ...(state?.draft ? { draft: { ...state.draft } } : {}),
       turn: state ? { ...state.turn } : previousTurn(records), approvals: structuredClone(pending(state)), ...structuredClone(pendingQuestions(state)),
       inputs: structuredClone(state?.inputs ?? []), jobs: jobs.list(id),
     };
@@ -275,7 +281,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     publishState(id, state);
   });
   const start = (id: string, message: string | JobResult): TurnState => {
-    if (active) return fail(409, 'turn_busy', 'A turn is already running in this workspace');
+    if (active.has(id)) return fail(409, 'turn_busy', 'A turn is already running in this session');
     const previous = live.get(id);
     if (typeof message === 'string') pausedJobWakes.delete(id);
     const state: LiveSession = {
@@ -283,8 +289,22 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
       wakingForJob: typeof message === 'string' ? undefined : message.job_id,
       inputs: previous?.inputs ?? [], followUpsPaused: previous?.followUpsPaused ?? false,
     };
-    active = id; live.set(id, state); publishState(id, state);
-    const emit = (event: Event): void => { const publicEvent = visible(event); if (publicEvent) publish(id, { type: 'event', sessionId: id, turnId: state.turn.id, event: publicEvent }); };
+    active.add(id); live.set(id, state); publishState(id, state);
+    const emit = (event: Event): void => {
+      const publicEvent = visible(event);
+      if (!publicEvent) return;
+      // A client may have switched sessions. Keep only the current reply's
+      // visible prefix until the assistant message enters the journal.
+      if (event.type === 'model.delta') {
+        if (state.controller.signal.aborted || typeof event.text !== 'string' || !event.text) return;
+        const draft = state.draft ??= { answer: '', reasoning: '' };
+        draft[event.channel === 'reasoning' ? 'reasoning' : 'answer'] += event.text;
+      } else if (event.type === 'model.start' || (event.type === 'message' && (event.message as Message).role === 'assistant')
+          || event.type === 'turn.completed' || event.type === 'turn.cancelled' || event.type === 'turn.failed') {
+        state.draft = undefined;
+      }
+      publish(id, { type: 'event', sessionId: id, turnId: state.turn.id, event: publicEvent });
+    };
     const takeSteering = (): string[] => {
       const inputs = state.inputs.filter(item => item.kind === 'steer' && item.turnId === state.turn.id);
       if (inputs.length) {
@@ -310,6 +330,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
         const cancelled = state.controller.signal.aborted || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name));
         state.turn = { ...state.turn, status: cancelled ? 'cancelled' : 'failed', error: errorText(error) };
       } finally {
+        state.draft = undefined;
         const steerWaiting = state.inputs.some(item => item.kind === 'steer' && item.turnId === state.turn.id);
         if (state.turn.status !== 'completed' || steerWaiting) {
           pausedJobWakes.add(id);
@@ -318,7 +339,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
         for (const waiter of state.questions.values()) waiter.settle(null);
         for (const waiter of state.approvals.values()) waiter.settle(false);
         publishState(id, state);
-        active = undefined;
+        active.delete(id);
         if (!stopping && !state.followUpsPaused) startFollowUp(id, state);
         drainJobWakes();
       }
@@ -332,18 +353,17 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     state.followUpsPaused = false;
     return start(id, next!.message);
   };
-  // A workspace has one active turn. Completion can arrive while a different
-  // session is busy, or just after its owner's last in-turn input check.
+  // Running sessions consume their own results in-turn or on completion.
+  // Each idle session can wake immediately, even if other sessions are busy.
   function drainJobWakes(): void {
-    if (stopping || active) return;
+    if (stopping) return;
     for (const id of jobs.sessionsWithPending()) {
-      if (pausedJobWakes.has(id) || live.get(id)?.followUpsPaused) continue;
+      if (active.has(id) || pausedJobWakes.has(id) || live.get(id)?.followUpsPaused) continue;
       try { recordsFor(id); }
       catch { continue; } // A different selected provider can hide this session.
       const result = jobs.pending(id)[0];
       if (!result) continue;
       start(id, result);
-      return;
     }
   }
 
@@ -360,7 +380,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     catch { return fail(400, 'invalid_model', '请检查模型 ID。'); }
     if (!(apiKey ?? selectedKey(provider))) return fail(400, 'missing_key', '请先为该平台配置 API Key。');
     // Incompatible saved threads become hidden after the switch. Keep their active work reachable.
-    if (!activeProfile() && (active || [...live.values()].some(session => session.inputs.length))) {
+    if (!activeProfile() && (active.size || jobs.activity().size || [...live.values()].some(session => session.inputs.length))) {
       return fail(409, 'turn_busy', '请先结束当前任务并处理待发消息，再切换服务商。');
     }
     saveModelSelection(options.envFile ?? join(workspace, '.env'), provider, model, apiKey, config);
@@ -383,7 +403,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     ensureOpen();
     try { sessionId(id); } catch { return fail(400, 'invalid_session', 'Invalid session ID'); }
     const state = live.get(id);
-    if (active === id || state?.turn.status === 'running' || state?.approvals.size || state?.inputs.length || jobs.activity().has(id)) {
+    if (active.has(id) || state?.approvals.size || state?.inputs.length || jobs.activity().has(id)) {
       return fail(409, 'session_busy', '会话仍有任务、审批或待发消息，请先处理后再操作');
     }
     // No await between checking in-memory work and acquiring the journal writer lock.
@@ -513,7 +533,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     },
     async resumeFollowUps(id) {
       recordsFor(id);
-      if (active) return fail(409, 'turn_busy', '有任务正在执行，请等待该回合结束。');
+      if (active.has(id)) return fail(409, 'turn_busy', '当前会话有任务正在执行，请等待该回合结束。');
       const state = live.get(id);
       const turn = state && startFollowUp(id, state);
       if (!turn) return fail(409, 'empty_queue', '没有待执行的后续任务。');
@@ -535,6 +555,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
       const state = live.get(id);
       if (!state || state.turn.id !== turnId || state.turn.status !== 'running') return fail(409, 'stale_turn', 'Turn is no longer running');
       pausedJobWakes.add(id);
+      state.draft = undefined;
       state.controller.abort(new Error('Cancelled by client'));
       if (state.wakingForJob) jobs.acknowledge(id, state.wakingForJob);
       jobs.cancelTurn(id, state.turn.id);
@@ -542,7 +563,7 @@ export async function createAgentService(options: AgentServiceOptions): Promise<
     },
     async cancelJob(id, jobId) {
       recordsFor(id);
-      if (active === id && live.get(id)?.wakingForJob === jobId) {
+      if (active.has(id) && live.get(id)?.wakingForJob === jobId) {
         fail(409, 'wake_started', '后续回合已启动，可停止当前回合。');
       }
       if (!jobs.cancel(id, jobId)) fail(409, 'stale_job', '任务已结束或不存在。');

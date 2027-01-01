@@ -209,6 +209,32 @@ test('extension warnings, MCP diagnostics and hook outcomes remain visible after
   ]);
 });
 
+test('a reconnect replaces the root draft and only the matching turn extends it before checkpoint', () => {
+  const turn = { id: 'turn', status: 'running' as const };
+  const draft = { answer: '前缀', reasoning: '分析' };
+  const snapshot = { session: { id: 'session', title: '', updatedAt: '' }, turn, events: [], inputs: [], approvals: [], draft };
+  const initial = receive(null, 'session', { type: 'snapshot', snapshot });
+  assert.equal(initial?.answer, '前缀');
+  assert.equal(initial?.reasoning, '分析');
+  const delta = { type: 'event' as const, sessionId: 'session', turnId: turn.id, event: { type: 'model.delta', text: '完成' } };
+  assert.equal(receive(initial, 'session', { ...delta, turnId: 'old' }), initial);
+  assert.equal(receive(initial, 'session', { ...delta, sessionId: 'other' }), initial);
+  const continued = receive(initial, 'session', delta);
+  assert.equal(continued?.answer, '前缀完成');
+  assert.equal(continued?.reasoning, '分析');
+  assert.deepEqual(receive(continued, 'session', { type: 'snapshot', snapshot }), initial);
+  const reply = { type: 'message', message: { role: 'assistant', content: '前缀完成', reasoningContent: '分析' } };
+  const settled = receive(continued, 'session', { ...delta, event: reply });
+  assert.equal(settled?.answer, '');
+  assert.equal(settled?.reasoning, '');
+  assert.deepEqual(settled?.events, [reply]);
+  const stopped = receive(continued, 'session', { type: 'state', sessionId: 'session', inputs: [], approvals: [],
+    turn: { id: turn.id, status: 'cancelled' } });
+  assert.equal(stopped?.answer, '');
+  assert.equal(stopped?.reasoning, '');
+  assert.equal(receive(stopped, 'session', delta), stopped);
+});
+
 test('question requests follow live state and snapshots without crossing sessions or surviving a cleared frame', () => {
   const turn = { id: 'turn', status: 'running' as const };
   const questions = [{ id: 'request', turnId: turn.id, questions: [{ question: '请选择' }] }];

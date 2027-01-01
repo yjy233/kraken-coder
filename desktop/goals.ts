@@ -76,7 +76,7 @@ export class Goals {
       finally { this.save(id, { ...old, status, reason: undefined }) }
       return
     }
-    if (run || this.service.activity().some(a => a.running || a.sessionId === id)) throw new Error('请先处理当前任务或待发消息')
+    if (run || this.service.activity().some(a => a.sessionId === id)) throw new Error('请先处理当前会话的任务或待发消息')
     let state: GoalState
     if (action === 'resume' && old && ['paused','blocked'].includes(old.status)) {
       state = { ...old, status: 'active', reason: undefined }
@@ -118,7 +118,7 @@ export class Goals {
         if (frame.turn.status === 'running') { run.turn ??= frame.turn.id; return }
         if (frame.turn.id !== run.turn) return
         run.off?.()
-        // AgentService releases the workspace and drains explicit user inputs after publishing state.
+        // AgentService releases this session and drains explicit user inputs after publishing state.
         const turn = frame.turn
         queueMicrotask(() => this.finish(id, run, turn))
       })
@@ -141,7 +141,7 @@ export class Goals {
     else if (!report) reason = '模型未报告目标进度，请核对结果'
     else if (report.status !== 'continue') { status = report.status; reason = report.reason }
     else if (!run.remaining) reason = `已连续运行 ${limit} 轮，请确认是否继续`
-    else if (this.service.activity().length) reason = '有其他任务或待发消息，请处理后恢复'
+    else if (this.service.activity().some(a => a.sessionId === id)) reason = '当前会话有其他任务或待发消息，请处理后恢复'
     else {
       run.state = { ...run.state, reason: report.reason }
       void this.next(id, run).catch(() => this.notify(id, { ...run.state, status: 'paused', reason: '续跑失败，请检查项目状态' }))

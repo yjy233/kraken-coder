@@ -9,6 +9,7 @@
   <link rel="icon" href="/kraken-avatar.jpg" type="image/jpeg">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/conversation.css">
+  <link rel="stylesheet" href="/canvas.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -35,6 +36,7 @@
       <div class="brand"><span class="brand-mark" aria-hidden="true">k</span><strong>Kraken</strong></div>
       <button class="nav-action" id="new-session" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg> 新建任务 <kbd>⌘ K</kbd></button>
       <button class="nav-action" id="open-archives" type="button" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg> 已归档会话</button>
+      <button class="nav-action" id="open-canvas" type="button" aria-haspopup="dialog" title="打开 .canvas 文件或粘贴 JSON"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg> Canvas 预览</button>
       <button class="nav-action" id="open-settings" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg> 运行设置</button>
       <div class="section-label">当前项目</div>
       <div class="workspace-card"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><div><strong id="workspace-name">本地工作区</strong><span id="workspace-location">正在连接…</span></div></div>

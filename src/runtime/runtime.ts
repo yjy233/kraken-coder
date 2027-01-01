@@ -17,7 +17,13 @@ interface RuntimeOptions {
   runChild(run: ChildRun): Promise<string>;
   allowWrite: boolean;
 }
-interface Active { controller: AbortController; done: Promise<void>; followups: Set<string> }
+interface Active {
+  controller: AbortController;
+  done: Promise<void>;
+  followups: Set<string>;
+  step: number;
+  draft: Partial<Record<'reasoning' | 'assistant', string>>;
+}
 const ROOT = 'root';
 const MAX_CONCURRENT = 4, MAX_DEPTH = 2, MAX_LAUNCHES = 12, MAX_RESIDENT = 16;
 const MAX_WORKER_STEPS = 48;
@@ -108,7 +114,7 @@ export class AgentRuntime {
     this.launches++;
     const controller = new AbortController();
     const signal = AbortSignal.any([this.options.signal, controller.signal]);
-    const record: Active = { controller, done: Promise.resolve(), followups: new Set() };
+    const record: Active = { controller, done: Promise.resolve(), followups: new Set(), step: 0, draft: {} };
     this.active.set(node.id, record);
     this.update(node, 'running');
     // Reserve synchronously. No tool call awaits the child's model before returning its id.
@@ -247,9 +253,48 @@ export class AgentRuntime {
     }));
   }
   received(id: string, mailId: string) { this.box.ack(id, mailId); }
+  /** Reconnect an observer during generation without journaling each token. */
+  pendingDeltas(): Event[] {
+    const pending: Event[] = [];
+    for (const [agentId, { step, draft }] of this.active) {
+      const turnId = this.nodes.get(agentId)!.turnId;
+      for (const [channel, text] of Object.entries(draft)) {
+        pending.push({ type: 'agent.delta', agentId, turnId, step, channel, text });
+      }
+    }
+    return pending;
+  }
+
+  /** Only project UI fields. A child's input, provider state and instruction
+   * snapshots stay in its private journal. Progress is never a root message. */
   childEvent(agent: AgentInfo, event: Event) {
+    const active = this.active.get(agent.id);
+    if (!active || this.nodes.get(agent.id)?.turnId !== agent.turnId) return;
+    const source = { agentId: agent.id, turnId: agent.turnId };
+    if (event.type === 'model.start') {
+      active.step = Number(event.step) + 1;
+      active.draft = {};
+      this.options.emit({ type: 'agent.progress', ...source, kind: 'step', step: active.step });
+    } else if (event.type === 'model.delta' && active.step && typeof event.text === 'string' && event.text) {
+      if (event.channel !== undefined && event.channel !== 'reasoning' && event.channel !== 'assistant') return;
+      const channel = event.channel === 'reasoning' ? 'reasoning' : 'assistant';
+      active.draft[channel] = (active.draft[channel] ?? '') + event.text;
+      this.options.emit({ type: 'agent.delta', ...source, step: active.step, channel, text: event.text });
+    } else if (event.type === 'message' && active.step) {
+      // A resumed journal may repair an earlier activation's tool group before step 1.
+      const message = event.message as Message;
+      if (message.role === 'assistant') {
+        active.draft = {};
+        const calls = message.toolCalls?.map(({ id, name, arguments: args }) => ({ id, name, arguments: args }));
+        this.options.emit({ type: 'agent.progress', ...source, step: active.step, kind: 'assistant', text: message.content,
+          ...(message.reasoningContent?.trim() ? { reasoning: message.reasoningContent } : {}), ...(calls?.length ? { calls } : {}) });
+      } else if (message.role === 'tool' && message.toolCallId) {
+        this.options.emit({ type: 'agent.progress', ...source, step: active.step, kind: 'tool',
+          callId: message.toolCallId, result: message.content });
+      }
+    }
     if (event.type === 'tool.start' || event.type === 'tool.end') {
-      this.options.emit({ type: 'agent.tool', agentId: agent.id, turnId: agent.turnId,
+      this.options.emit({ type: 'agent.tool', ...source,
         name: event.name, callId: event.callId, status: event.type === 'tool.start' ? 'running' : event.ok ? 'completed' : 'failed' });
     }
     if (event.type === 'files.changed') this.options.emit({ ...event, agentId: agent.id, agentPath: agent.path });

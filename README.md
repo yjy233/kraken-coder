@@ -46,11 +46,13 @@ npm run desktop:package
 - 点击侧栏「定时任务」或输入 `/schedule`，可安排单次、固定间隔、每天或每周运行。每次执行都会新建会话。请保持客户端运行，详见[定时任务](docs/13-desktop-architecture.md#定时任务)。
 - `/browser` 打开内置浏览器，`/chrome` 打开独立的外部 Chrome。受控标签页的标题带 `🔵 Kraken ·` 前缀。两者在完全权限下均可连续操作，只读模式禁止模型操作，其他模式逐次确认。
 - `/archive` 归档会话，`/restore` 恢复，`/delete` 确认后永久删除。Web 端也可通过会话菜单管理。
+- 同一项目可以同时运行多个会话。点击「新建会话」发起第二个任务，侧栏分别显示运行和待审批状态。停止一条会话不会中断其他会话。并发任务共享项目文件。
+- 点击「打开画布」或在在线会话输入 `/canvas`，可本地预览列表、地图、图集、图表、表格、组合卡片和 Obsidian `.canvas` 文件。见 [Canvas 语法与示例](docs/16-canvas.md)。
 - 离线 Demo 可试 `/canvas` 和 `/image logo.png`。在线模型可调用 `render_canvas`、`show_image`，也可用 Markdown 引用图片。点击 HTML 画布中的原文链接，桌面端在右侧浏览器打开，Web 在新标签页打开。[画布与图片](docs/13-desktop-architecture.md#canvas-与图片)
 
 在 Demo 模式发送 **`/ask`**，即可在桌面端、Web 或交互式 CLI 体验单选、多选和文字回答。接入真实模型后，模型可以调用 `ask_user_question` 澄清需求，提交后会继续当前回合。跳过问题会告知模型你没有回答，停止任务则会取消整个回合。回答会写入会话并发给模型，请勿填写密钥。详见[提问协议](docs/10-agent-server.md#向用户提问)。
 
-离线 Demo 中，选择「打开项目」后发送 **`/agents`**，可看到两个子 Agent 并行列文件、搜索 TODO，并唤醒同一个搜索 Agent 补查 FIXME。点开任务树可逐轮查看工具和结果，消息箱显示投递和回执。
+离线 Demo 中，选择「打开项目」后发送 **`/agents`**，可看到两个子 Agent 并行列文件、搜索 TODO，并唤醒同一个搜索 Agent 补查 FIXME。点击任务树中的子 Agent 卡片，在右侧逐轮查看实时输出、工具参数、返回值和结果。消息箱显示投递和回执。
 
 在项目设置（`⌘,`）中选择「全局默认」可让新项目共用模型和密钥，选择「项目独立」可单独覆盖。旧项目保留原配置，工具权限按项目设置。桌面不自动导入项目的 `.env`。详见[全局模型设置](docs/13-desktop-architecture.md#全局默认模型与项目独立配置)和[子 Agent 运行时](docs/14-agent-runtime.md)。
 

@@ -8,8 +8,9 @@ import {
 import { pretty, type Item, type Timeline, type ToolItem } from './session.js';
 import type { Workspace } from './useWorkspace.js';
 import type { SessionSnapshot } from '../../src/server/protocol.js';
+import { safeMarkdown } from './SafeMarkdown.js';
 import { AgentCard } from './AgentCard.js';
-import { CanvasCard, CanvasFence, CanvasNavigation, safeMarkdown } from './CanvasCard.js';
+import { CanvasCard, CanvasFence, CanvasNavigation } from './CanvasCard.js';
 import { ChatImage, ImageTarget, MarkdownImage, markdownUrl } from './ChatImage.js';
 import { parseCanvas } from '../../src/client/canvas.js';
 
@@ -108,6 +109,11 @@ const Answer = memo(function Answer({ text, live, demo }: { text: string; live?:
   </article>;
 });
 
+const CanvasTool = memo(function CanvasTool({ item }: { item: ToolItem }) {
+  const card = parseCanvas(item.args);
+  return card ? <CanvasCard {...card} /> : <Tool item={item} />;
+}, (a, b) => a.item.args === b.item.args && a.item.result === b.item.result);
+
 function Row({ item, demo, workspace }: { item: Item; demo: boolean; workspace: Workspace }) {
   switch (item.kind) {
     case 'agents': return <AgentCard run={item} workspace={workspace} />;
@@ -119,8 +125,7 @@ function Row({ item, demo, workspace }: { item: Item; demo: boolean; workspace: 
         } catch { /* A malformed receipt remains inspectable as a normal tool call. */ }
       }
       if (item.name === 'render_canvas' && item.status === 'success' && item.result) {
-        const card = parseCanvas(item.args);
-        if (card) return <CanvasCard {...card} />;
+        return <CanvasTool item={item} />;
       }
       return <Tool item={item} />;
     }

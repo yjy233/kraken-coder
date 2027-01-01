@@ -170,6 +170,33 @@ test('Responses streams text, retains encrypted reasoning and replays call IDs',
   assert.equal(requests[0]!.store, false); assert.deepEqual(requests[0]!.include, ['reasoning.encrypted_content']);
   assert.deepEqual(headers, ['Bearer fake-key', 'Bearer fake-key']); assert.equal(deltas.length, 2);
 });
+test('Responses exposes only explicit public summaries and keeps continuation input unchanged', async t => {
+  const reasoning = { type: 'reasoning', encrypted_content: 'opaque', content: [{ type: 'reasoning_text', text: 'private' }],
+    summary: [{ type: 'summary_text', text: '核对文件' }, { type: 'reasoning_text', text: 'private' },
+      { type: 'summary_text', text: '复核结果' }] };
+  const output = [reasoning, finalItem];
+  const frames = [
+    { type: 'response.reasoning_text.delta', delta: 'private' },
+    { type: 'response.reasoning_summary_text.delta', delta: '核对' },
+    { type: 'response.reasoning_summary_text.delta', delta: '文件' },
+    { type: 'response.completed', response: completed(output) },
+  ];
+  let request: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    request = JSON.parse(String(init.body));
+    return new Response(frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join(''),
+      { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const deltas: Event[] = [];
+  const provider = new ResponsesProvider({ baseUrl: 'http://127.0.0.1/v1', model: 'fixture', timeoutMs: 2000 }, e => deltas.push(e));
+  const reply = await provider.complete([], [], new AbortController().signal);
+  assert.equal(request.reasoning, undefined, 'displaying existing summaries must not change request parameters');
+  assert.deepEqual(deltas, [{ type: 'model.delta', channel: 'reasoning', text: '核对' },
+    { type: 'model.delta', channel: 'reasoning', text: '文件' }]);
+  assert.equal(reply.reasoningContent, '核对文件\n\n复核结果');
+  assert.deepEqual(responseInput([{ role: 'assistant', ...reply }]), output);
+  assert.equal(decodeResponse(completed([{ ...reasoning, summary: [] }, finalItem])).reasoningContent, undefined);
+});
 test('Responses rejects incomplete streams and incomplete output', async t => {
   const local = await server((_req, res) => { res.setHeader('content-type', 'text/event-stream'); res.end('data: {"type":"response.output_text.delta","delta":"partial"}\n\n'); }); t.after(local.close);
   const provider = new ResponsesProvider({ baseUrl: local.url, model: 'fixture', timeoutMs: 1000 });

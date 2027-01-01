@@ -21,11 +21,15 @@ export function validateReply(reply: ModelReply): void {
   }
 }
 export function validateSchema(value: unknown, schema: Schema, path = 'arguments'): void {
+  // An empty JSON Schema accepts arbitrary JSON. Composite Canvas data is
+  // subsequently validated by the same bounded parser as the two renderers.
+  if (schema.type === undefined && Object.keys(schema).length === 0) return;
   if (schema.type === 'object') {
     const o = object(value);
     for (const key of schema.required ?? []) if (!Object.hasOwn(o, key)) throw new Error(`${path}.${key} is required`);
     for (const [key, val] of Object.entries(o)) {
       const child = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
+      if (!child && schema.additionalProperties === true) continue;
       if (!child) throw new Error(`${path}.${key} is not allowed`);
       validateSchema(val, child, `${path}.${key}`);
     }

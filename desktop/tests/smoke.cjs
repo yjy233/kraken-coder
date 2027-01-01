@@ -53,15 +53,15 @@ async function capture(name) {
   }
 }
 async function send(message) {
-  await until(() => present('textarea'), 'composer')
+  await until(() => present('.compose textarea:enabled'), 'composer')
   await run(`(() => {
-    const el = document.querySelector('textarea')
+    const el = document.querySelector('.compose textarea:enabled')
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el, ${JSON.stringify(message)})
     el.dispatchEvent(new Event('input', {bubbles:true}))
   })()`)
   await click('button.send:not([disabled])')
 }
-// A final assistant message can arrive before the worker releases the project's turn lock.
+// A final assistant message can arrive before the worker publishes the idle state.
 const idle = () => until(() => run('window.kraken.bootstrap().then(({activity}) => !Object.values(activity).flat().length)'), 'idle worker')
 async function smoke() {
   await until(() => win() && present('.welcome'), 'welcome')
@@ -108,10 +108,13 @@ async function smoke() {
   assert.equal(await run("document.querySelectorAll('.agent-heading').length"), 2)
   await capture('agents')
   await click('.agent-heading')
-  await until(() => present('.agent-result'), 'inspect child result')
+  await until(() => present('.agent-pane .agent-result'), 'inspect child result')
+  const first = await run("document.querySelectorAll('.agent-pane .agent-turn-result').length")
+  const tools = await run("document.querySelectorAll('.agent-pane .agent-tools .completed').length")
   await run("document.querySelectorAll('.agent-heading')[1].click()")
-  await until(() => run("document.querySelectorAll('.agent-turn-result').length === 3"), 'followup history')
-  assert.equal(await run("document.querySelectorAll('.agent-tools .completed').length"), 3)
+  await until(() => run("document.querySelectorAll('.agent-pane .agent-turn-result').length === " + (3 - first)), 'followup history')
+  assert.equal(await run("document.querySelectorAll('.agent-pane .agent-tools .completed').length") + tools, 3)
+  await click('.agent-pane button[aria-label="关闭子 Agent 详情"]')
   await click('.agent-tabs button:nth-child(2)')
   await until(() => present('.agent-mail .delivered'), 'mailbox')
   assert.equal(await run("document.querySelectorAll('.agent-mail .delivered').length"), 7)
@@ -134,6 +137,7 @@ async function smoke() {
   await require('./live-chrome.cjs')({ run, present, click, until, text, send, capture, idle })
   await require('./live-context.cjs')({ run, present, click, until, text, send, capture, idle, win })
   await require('./live-canvas-links.cjs')({ run, present, click, until, text, send, capture, idle, win })
+  await require('./live-rich-canvas.cjs')({ run, present, click, until, text, send, capture, idle, win })
   await require('./live-vault.cjs')({ run, present, click, until, text, send, idle, win, root })
   await require('./extensions.cjs')({ root, win, run, present, click, until, text, send, capture, idle })
   await require('./live-global-model.cjs')({ run, present, click, until, text, send, idle, win, root })

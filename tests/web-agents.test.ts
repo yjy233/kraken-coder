@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { projectAgents, visibleItem } from '../web/agents.js';
+import { appendAgentDelta, projectAgents, visibleItem } from '../web/agents.js';
+import type { Event } from '../src/core/types.js';
 
 const start = { type: 'turn.started', turnId: 'a' };
 const live = { id: 'a', status: 'running' };
@@ -50,6 +51,42 @@ test('web: stale snapshots and finished turns never leave actionable children or
   assert.equal(next.roots[0].current.status, 'interrupted');
   assert.equal(child.status, 'running');
   assert.equal(call.status, 'running');
+});
+
+test('web: interleaved child streams retain distinct traces and the correct task for each root turn', () => {
+  const step = { type: 'agent.progress', kind: 'step', agentId: 'c', turnId: 'one', step: 1 };
+  const delta = { type: 'agent.delta', agentId: 'c', turnId: 'one', step: 1, channel: 'assistant' };
+  const initial: Event[] = [start, { type: 'agent.state', agent: parent }, { type: 'agent.state', agent: child }, step];
+  const a = appendAgentDelta(initial, { ...delta, text: 'half ' });
+  const b = appendAgentDelta(a, { ...delta, agentId: 'p', text: 'parent text' });
+  const streamed = appendAgentDelta(b, { ...delta, text: 'done' });
+  const now = projectAgents(streamed, live);
+  assert.equal(streamed.length, b.length);
+  assert.equal(now.lastEvent, b.at(-1));
+  assert.deepEqual(now.shortcuts.get(1).tasks.get('c').trace.items, [
+    { kind: 'assistant', text: 'half done', streaming: true },
+  ]);
+  assert.equal(now.agents.get('p').current.trace.items[0].text, 'parent text');
+  const checkpoint = { ...step, kind: 'assistant', reasoning: 'checking', text: 'result',
+    calls: [{ id: 'shared', name: 'read_file', arguments: '{"path":"note"}' }] };
+  const history = projectAgents([
+    ...streamed, checkpoint, call, { ...call, status: 'completed' },
+    { ...step, kind: 'tool', callId: 'shared', result: '{"ok":true}' },
+    { type: 'agent.state', agent: { ...child, status: 'completed' } },
+    { type: 'turn.completed' }, { ...start, turnId: 'next' },
+    { type: 'agent.state', agent: { ...child, turnId: 'two', task: 'follow up' } },
+  ], { id: 'next', status: 'running' });
+  const [first, second] = [...history.shortcuts.values()];
+  const original = first.tasks.get('c');
+  assert.equal(original.turnId, 'one');
+  assert.equal(original.status, 'completed');
+  assert.deepEqual(original.trace.items, [
+    { kind: 'reasoning', text: 'checking', streaming: false },
+    { kind: 'assistant', text: 'result', streaming: false },
+    { kind: 'tool', name: 'read_file', callId: 'shared', args: '{"path":"note"}', status: 'completed', result: '{"ok":true}' },
+  ]);
+  assert.equal(second.tasks.get('c').turnId, 'two');
+  assert.deepEqual(second.tasks.get('c').trace.items, []);
 });
 
 test('web: receipts are idempotent, recipient-specific and can cross root turns', () => {

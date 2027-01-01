@@ -1,3 +1,6 @@
+import { AgentTrace } from '../src/client/agent-trace.js';
+export { appendAgentDelta } from '../src/client/agent-trace.js';
+
 const coordination = new Set([
   'spawn_agent', 'list_agents', 'send_message', 'followup_task', 'wait_agent', 'interrupt_agent', 'close_agent',
 ]);
@@ -12,9 +15,10 @@ export const agentLabels = {
 // but only its latest state controls which actions are currently available.
 export function projectAgents(events, turn) {
   const agents = new Map(), mail = new Map(), shortcuts = new Map();
-  let turnId, activity, lastEvent;
+  let turnId, activity, lastEvent, lastMailEvent;
   function endTask(task) {
     if (!task) return;
+    task.trace.finish();
     if (busyAgent(task)) task.status = 'interrupted';
     for (const tool of task.tools.values()) if (tool.status === 'running') tool.status = 'interrupted';
   }
@@ -37,14 +41,14 @@ export function projectAgents(events, turn) {
     if (!observed && !event.type.startsWith('agent.')) continue;
     lastEvent = event;
     if (!activity) {
-      activity = { ids: new Set(), count: 0 };
+      activity = { ids: new Set(), tasks: new Map(), count: 0 };
       shortcuts.set(index, activity);
     }
     if (event.type === 'agent.state') {
       const snapshot = event.agent;
       if (!snapshot || snapshot.id === 'root') continue;
       const agent = agents.get(snapshot.id) ?? { tasks: new Map(), children: [] };
-      const task = agent.tasks.get(snapshot.turnId) ?? { tools: new Map() };
+      const task = agent.tasks.get(snapshot.turnId) ?? { tools: new Map(), trace: new AgentTrace() };
       if (agent.current !== task) endTask(agent.current);
       Object.assign(task, snapshot);
       if (!busyAgent(task)) endTask(task);
@@ -52,12 +56,17 @@ export function projectAgents(events, turn) {
       agent.tasks.set(snapshot.turnId, task);
       agents.set(snapshot.id, agent);
       activity.ids.add(snapshot.id);
-    } else if (event.type === 'agent.tool') {
+      activity.tasks.set(snapshot.id, task);
+    } else if (event.type === 'agent.tool' || event.type === 'agent.progress' || event.type === 'agent.delta') {
       const task = agents.get(event.agentId)?.tasks.get(event.turnId);
+      task?.trace.consume(event);
+      if (event.type !== 'agent.tool') continue;
       task?.tools.set(event.callId, { name: event.name, status: event.status });
     } else if (event.type === 'agent.received') {
+      lastMailEvent = event;
       receive(event.mailId, event.agentId);
     } else if (event.type === 'agent.mail' || observed) {
+      lastMailEvent = event;
       const item = observed || event.mail;
       if (item.from !== 'root') activity.ids.add(item.from);
       if (item.to !== 'root') activity.ids.add(item.to);
@@ -76,7 +85,7 @@ export function projectAgents(events, turn) {
     (parent?.children ?? roots).push(agent);
   }
   const path = id => id === 'root' ? '/root' : agents.get(id)?.current.path ?? id;
-  return { agents, roots, mail, shortcuts, path, live, lastEvent };
+  return { agents, roots, mail, shortcuts, path, live, lastEvent, lastMailEvent };
 }
 
 // Show failures and calls without a corresponding collaboration view verbatim.

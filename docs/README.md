@@ -19,5 +19,6 @@
 | [13 Kraken Desktop 独立桌面端](13-desktop-architecture.md) | 桌面应用怎样自行启动 Agent、管理多个项目，并在关窗后继续执行任务？ |
 | [14 Agent Runtime 与消息箱](14-agent-runtime.md) | 如何分派独立子任务、投递消息、恢复历史和中断执行？ |
 | [15 用 SWE-bench 失败案例优化 Harness](15-harness-badcases.md) | 怎样从一轮评测定位共同故障，再区分机制改善和解题率提升？ |
+| [16 Canvas 卡片与 Obsidian 画布](16-canvas.md) | 如何预览列表、地图和图集，导入 JSON Canvas 并组合多种卡片？ |
 
 所有阶段默认离线；文档中的在线聊天命令只有在读者主动执行时才访问配置的模型服务。

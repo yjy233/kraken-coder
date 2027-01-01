@@ -13,7 +13,9 @@ module.exports = async function checkAgentControls({ run, present, click, until,
   ] })
   const reply = content => ({ role: 'assistant', content })
   const wait = () => call('wait_agent', { timeout_ms: 30000 })
-  let attempts = 0, error
+  let attempts = 0, error, childStream, secondStream
+  const chunk = (res, delta, finish_reason = null) => res.write('data: ' +
+    JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n')
   const server = createServer(async (req, res) => {
     try {
       if (req.method !== 'POST') return res.writeHead(404).end()
@@ -26,9 +28,20 @@ module.exports = async function checkAgentControls({ run, present, click, until,
       const child = messages[0].content.includes('[Kraken subagent /root/reviewer]')
       const last = messages.at(-1)
       let message
-      if (child) {
+      if (last.content === '并行核对文件') {
+        secondStream = res
+        res.setHeader('Content-Type', 'text/event-stream')
+        chunk(res, { content: '正在核对另一条会话' })
+        return
+      } else if (child) {
         if (last.content === '等待补充说明') message = wait()
-        else if (last.content.includes(marker)) message = reply('已收到补充说明')
+        else if (last.content.includes(marker)) {
+          childStream = res
+          res.setHeader('Content-Type', 'text/event-stream')
+          chunk(res, { reasoning_content: '检查补充说明' })
+          chunk(res, { content: '已收到' })
+          return
+        }
         else if (last.content === '申请修改') message = call('apply_patch', { patch })
         else throw new Error('Unexpected child request')
       } else if (!attempts++) message = call('spawn_agent', { name: 'reviewer', task: '等待补充说明', role: 'worker' })
@@ -62,8 +75,45 @@ module.exports = async function checkAgentControls({ run, present, click, until,
     await until(async () => !(await present('.agent-card')) && await present('textarea'), 'new model session')
     await send('审查项目，等待补充说明')
     await until(() => present('.agent-status.waiting'), 'child waiting')
+    await click('.agent-heading')
+    await until(() => present('.agent-pane .agent-tools'), 'open live child')
     await contact(marker)
-    await until(() => present('.agent-status.completed'), 'child delivered')
+    const paneText = selector => run(`document.querySelector('.agent-pane ${selector}')?.textContent`)
+    await until(async () => await paneText('.agent-output.streaming') === '已收到', 'live child prefix')
+    assert.equal(await paneText('.agent-reason p'), '检查补充说明')
+    await click('.agent-tools summary')
+    await until(async () => (await paneText('.agent-tools details[open]'))?.includes('30000'), 'tool arguments')
+    await capture('agent-streaming')
+    await click('button.project-add')
+    await until(() => present('.empty .compose textarea:enabled'), 'second session')
+    assert.equal(await present('.agent-pane'), false)
+    await send('并行核对文件')
+    await until(async () => (await text()).includes('正在核对另一条会话'), 'concurrent response')
+    await until(() => run('document.querySelectorAll(".session-select .dot").length === 2'), 'two live sidebar indicators')
+    await capture('parallel-sessions')
+    const select = async title => {
+      const selector = '.session-select[title="' + title + '"]'
+      await click(selector)
+      await until(() => present(selector + '[aria-current=page]'), 'switch to ' + title)
+    }
+    await select('审查项目，等待补充说明')
+    if (!await present('.agent-pane')) await click('.agent-heading')
+    await until(async () => await paneText('.agent-output.streaming') === '已收到', 'restore child prefix')
+    assert.ok(!(await text()).includes('正在核对另一条会话'))
+    chunk(childStream, { content: '补充' })
+    await until(async () => await paneText('.agent-output.streaming') === '已收到补充', 'second child delta')
+    await select('并行核对文件')
+    await until(async () => (await text()).includes('正在核对另一条会话'), 'restore root prefix')
+    await click('button.stop')
+    await until(async () => secondStream.destroyed && !(await present('button.stop')), 'cancel second session')
+    await select('审查项目，等待补充说明')
+    if (!await present('.agent-pane')) await click('.agent-heading')
+    await until(async () => await paneText('.agent-output.streaming') === '已收到补充', 'independent cancellation')
+    chunk(childStream, { content: '说明' }, 'stop')
+    childStream.end('data: [DONE]\n\n')
+    await until(() => present('.agent-heading .agent-status.completed'), 'child delivered')
+    assert.match(await paneText('.agent-result'), /已收到补充说明/)
+    assert.equal(await present('.agent-output.streaming'), false)
     await contact('申请修改')
     await until(() => present('.approval .patch'), 'worker needs approval')
     assert.equal(await run("document.querySelector('.approval-agent').textContent"), '/root/reviewer')
@@ -73,7 +123,10 @@ module.exports = async function checkAgentControls({ run, present, click, until,
     assert.equal(await present('.approval'), false)
     assert.match(fs.readFileSync(join(project, 'notes.md'), 'utf8'), /^TODO/)
     assert.ifError(error)
-    console.log('PASS: local Compatible endpoint, live message, followup, attributed approval, interrupt and cancellation report')
+    await click('.agent-heading')
+    await until(() => present('.agent-pane .agent-turn-result'), 'prior execution stays inspectable')
+    await click('.agent-pane button[aria-label="关闭子 Agent 详情"]')
+    console.log('PASS: concurrent chats, independent stop, streaming child pane, resume prefixes, followup, approval and cancellation')
   } catch (e) { throw error || e }
   finally { server.closeAllConnections(); server.close() }
 }

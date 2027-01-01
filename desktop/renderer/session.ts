@@ -2,6 +2,7 @@ import type { Event, Message } from '../../src/core/types.js';
 import type { AgentMail } from '../../src/runtime/types.js';
 import type { ServerFrame, SessionSnapshot } from '../../src/server/protocol.js';
 import { AgentRun, coordinationTools } from './agents.js';
+import { appendAgentDelta } from '../../src/client/agent-trace.js';
 
 export interface Conversation extends SessionSnapshot {
   answer: string;
@@ -16,7 +17,9 @@ const noDeltas = { answer: '', reasoning: '' };
 /** An IPC subscription begins with a full snapshot. Never combine generations. */
 export function receive(previous: Conversation | null, id: string, frame: ServerFrame): Conversation | null {
   if (frame.type === 'snapshot') {
-    return frame.snapshot.session.id === id ? { ...frame.snapshot, ...noDeltas } : previous;
+    if (frame.snapshot.session.id !== id) return previous;
+    const { draft, ...snapshot } = frame.snapshot;
+    return { ...snapshot, ...(snapshot.turn?.status === 'running' && draft ? draft : noDeltas) };
   }
   if (!previous || frame.sessionId !== id || previous.session.id !== id) return previous;
   switch (frame.type) {
@@ -24,10 +27,12 @@ export function receive(previous: Conversation | null, id: string, frame: Server
       return { ...previous, jobs: frame.jobs };
     case 'state':
       return { ...previous, turn: frame.turn, inputs: frame.inputs, approvals: frame.approvals, questions: frame.questions,
-        ...(frame.turn?.status === 'running' ? {} : noDeltas) };
+        ...(frame.turn?.status === 'running' && frame.turn.id === previous.turn?.id ? {} : noDeltas) };
     case 'event': {
       const { event } = frame;
-      if (event.type === 'model.delta') {
+      if (event.type === 'model.delta' || event.type === 'agent.delta') {
+        if (previous.turn?.status !== 'running' || previous.turn.id !== frame.turnId) return previous;
+        if (event.type === 'agent.delta') return { ...previous, events: appendAgentDelta(previous.events, event) };
         const key = event.channel === 'reasoning' ? 'reasoning' : 'answer';
         return { ...previous, [key]: previous[key] + String(event.text ?? '') };
       }
@@ -107,6 +112,8 @@ export function projectTimeline(events: Event[], activeTurnId?: string): Timelin
         step = Number(event.step) + 1;
         break;
       case 'agent.state':
+      case 'agent.delta':
+      case 'agent.progress':
       case 'agent.tool':
         agents().consume(event);
         break;

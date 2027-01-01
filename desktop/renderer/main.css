@@ -603,3 +603,25 @@ input:not([type=checkbox]):read-only { background: var(--soft); color: var(--mut
 .compression-ratio { grid-template-columns: auto minmax(0, 1fr) 38px; align-items: center; gap: 12px; }
 .compression-ratio input[type=range] { height: 23px; margin: 0; padding: 0; box-shadow: none; accent-color: var(--blue); cursor: pointer; }
 .compression-ratio output { padding: 2px; border-radius: 6px; color: var(--blue); background: #eff3ff; text-align: center; font-size: 12px; }
+
+/* Selecting a child keeps its timeline beside the parent conversation. */
+.agent-entry { cursor: pointer; }
+.agent-entry:has(.agent-heading[aria-pressed=true]) { background: #f2f6ff; margin-inline: -10px; padding-inline: 10px; border-radius: 10px; }
+.agent-heading[aria-pressed=true] { color: var(--blue); }
+.agent-pane .pane-head { gap: 9px; }
+.agent-pane .pane-head > svg { color: var(--blue); }
+.agent-scroll { padding: 17px; min-height: 0; flex: 1; overflow: auto; line-height: 1.65; overflow-wrap: anywhere; user-select: text; }
+.agent-scroll .agent-task { margin: 0 0 12px; padding: 10px 13px; background: #eef2fa; border-radius: 10px; white-space: pre-wrap; }
+.agent-scroll .agent-path { margin-bottom: 14px; }
+.agent-pane > .agent-controls { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); }
+.agent-tools summary, .agent-reason summary { display: flex; gap: 6px; align-items: center; color: #617088; cursor: pointer; }
+.agent-tools summary { padding: 7px 9px; border-radius: 7px; background: #f1f4f8; }
+.agent-tools details > strong { display: block; font-size: 11px; margin-top: 8px; }
+.agent-scroll .caret { flex: none; width: 14px; height: 14px; }
+.agent-reason { color: var(--muted); font-size: 12px; margin: 10px 0; }
+.agent-reason p { margin: 7px 3px; padding-left: 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }
+.agent-output, .agent-scroll .agent-turn-result { margin: 9px 0; overflow-x: auto; }
+.agent-scroll :is(ol,ul) { padding-left: 1.5em; }
+.agent-scroll :is(h1,h2,h3,h4,h5,h6) { font-size: 14px; margin-block: 10px 4px; }
+.agent-scroll pre { margin: 5px 0; padding: 9px; max-height: 300px; white-space: pre-wrap; overflow: auto; font-size: 12px; }
+.agent-output.streaming { border-left: 2px solid #9aafe9; padding-left: 9px; }
