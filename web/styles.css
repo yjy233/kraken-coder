@@ -132,6 +132,14 @@ button, a, summary, textarea { -webkit-tap-highlight-color: transparent; }
 .breadcrumb, .topbar-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .breadcrumb strong { font-size: 13px; color: var(--muted); font-weight: 480; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .topbar-right { flex: none; gap: 7px; }
+.billing-summary {
+  display: flex; align-items: center; gap: 9px; min-height: 30px; max-width: min(40vw, 360px);
+  padding: 4px 9px; border-radius: 8px; color: #394b6a; background: #f5f7fb;
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.billing-summary:hover { background: #eaf0ff; color: #1658c4; }
+.billing-summary span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.billing-summary span + span { border-left: 1px solid #d7dfec; padding-left: 9px; }
 .icon-button { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 8px; padding: 0; }
 .icon-button:hover:enabled, .icon-button[aria-expanded=true]:not(#menu-toggle) { background: #f0f1f4; }
 .connection-badge { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -215,12 +223,18 @@ button, a, summary, textarea { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 1000px) {
   .inspector { position: absolute; inset: 0 0 0 auto; z-index: 5; width: min(350px, 92vw); box-shadow: -8px 0 35px #1118270c; }
 }
+@media (max-width: 880px) {
+  .billing-summary { flex-direction: column; align-items: flex-start; gap: 0; font-size: 11px; padding: 2px 7px; max-width: min(46vw, 190px); }
+  .billing-summary span { max-width: 100%; }
+  .billing-summary span + span { border: none; padding: 0; }
+}
 @media (max-width: 720px) {
   :root { --page-gap: 12px; }
   .sidebar { display: none; position: fixed; inset: 0 auto 0 0; width: min(280px, 84vw); z-index: 5; }
   .sidebar.open { display: flex; }
   .topbar { height: 48px; padding: 0 10px; }
   .breadcrumb, .topbar-right { gap: 4px; }
+  .billing-summary:not([hidden]) + .connection-badge #connection-text { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
   .welcome-hero { gap: 16px; }
   .welcome-avatar { width: 76px; }
   .welcome { padding-bottom: 12px; }

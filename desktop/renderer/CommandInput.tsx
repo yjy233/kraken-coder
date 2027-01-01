@@ -7,6 +7,7 @@ import { errorText, type Workspace } from './useWorkspace.js';
 export type CommandActions = {
   settings(): void;
   context(): void;
+  usage(): void;
   canvas(): void;
   schedules(): void;
   review(): void;
@@ -91,6 +92,7 @@ export function useCommandInput(w: Workspace, actions: CommandActions) {
       case '/new': void w.create(); break;
       case '/model': case '/settings': actions.settings(); break;
       case '/context': actions.context(); break;
+      case '/usage': actions.usage(); break;
       case '/canvas': actions.canvas(); break;
       case '/schedule': actions.schedules(); break;
       case '/chrome': actions.chrome(); break;

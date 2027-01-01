@@ -38,7 +38,7 @@ export function projectAgents(events, turn) {
     }
     if (['turn.completed', 'turn.failed', 'turn.cancelled'].includes(event.type)) finish();
     const observed = event.type === 'message' && event.message?.agentMail;
-    if (!observed && !event.type.startsWith('agent.')) continue;
+    if (event.type === 'agent.usage' || (!observed && !event.type.startsWith('agent.'))) continue;
     lastEvent = event;
     if (!activity) {
       activity = { ids: new Set(), tasks: new Map(), count: 0 };

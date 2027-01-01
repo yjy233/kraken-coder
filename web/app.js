@@ -3,6 +3,7 @@ import { parseCanvas, canvasFence, canvasImage, canvasLinks, canvasUrl, mountCan
 import { renderWidget } from '/canvas-widgets.js';
 import { canvasPicker } from '/canvas-viewer.js';
 import { AgentClient } from '/client.js';
+import { usageSummary, usageRows, formatCost, cacheRate, lastBillingEvent } from '/billing.js';
 import { projectAgents, visibleItem, busyAgent, agentLabels, appendAgentDelta } from '/agents.js';
 
 const $ = id => document.getElementById(id);
@@ -516,7 +517,53 @@ $('agent-dialog').addEventListener('close', () => {
 $('agent-send').addEventListener('click', () => void actOnAgent(agentTarget, 'send'));
 $('agent-followup').addEventListener('click', () => void actOnAgent(agentTarget, 'followup'));
 
+// The same ledger serves the persistent session shortcut and each inspector
+// scope. Avoid rebuilding it on every token from a streaming child.
+let billing, billedSession, lastUsageEvent, billingScope = 'session';
+function renderBillingRows(scope) {
+  billingScope = scope;
+  for (const button of $('billing-scopes').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
+  }
+  const totals = billing[scope];
+  $('billing-rows').replaceChildren(...usageRows(totals).map(([name, value]) => {
+    const row = node('div');
+    row.append(node('dt', '', name), node('dd', '', value));
+    return row;
+  }));
+  $('billing-note').hidden = !totals.requests;
+}
+function renderBilling() {
+  const last = lastBillingEvent(state.events);
+  if (billing && lastUsageEvent === last && billedSession === state.selectedId) return;
+  if (billedSession !== state.selectedId) billingScope = 'session';
+  billedSession = state.selectedId;
+  lastUsageEvent = last;
+  billing = usageSummary(state.events);
+  const { session } = billing;
+  const shortcut = $('billing-summary');
+  shortcut.hidden = !session.requests;
+  const cost = session.costRequests ? '会话费用 ' + formatCost(session) : '会话用量';
+  const metric = session.cacheRequests ? '缓存命中 ' + cacheRate(session)
+    : (session.estimatedRequests ? '约 ' : '') + session.totalTokens.toLocaleString('zh-CN') + ' tokens';
+  shortcut.title = cost + ' · ' + metric + ' · 查看明细（/usage）';
+  text('billing-brief-cost', cost);
+  text('billing-brief-metric', metric);
+  renderBillingRows(billingScope);
+}
+function openBilling() {
+  if ($('inspector').hidden) $('inspector-toggle').click();
+  if (billingScope !== 'session') renderBillingRows('session');
+  $('billing-scopes').firstElementChild.focus({ preventScroll: true });
+  $('billing-section').scrollIntoView({ block: 'nearest' });
+}
+$('billing-summary').addEventListener('click', openBilling);
+for (const button of $('billing-scopes').children) {
+  button.addEventListener('click', () => renderBillingRows(button.dataset.scope));
+}
+
 function renderInspector() {
+  renderBilling();
   renderJobs();
   renderAgents();
   const events = currentTurnEvents();
@@ -1399,10 +1446,11 @@ async function sendMessage(kind) {
   const input = $('message-input');
   const message = input.value.trim();
   if (!message || !state.client || state.submitting || state.cancelling || state.connection !== 'live' || Boolean(kind) !== isRunning()) return;
-  if (message === '/canvas' && state.info?.provider !== 'demo') {
+  if (message === '/usage' || (message === '/canvas' && state.info?.provider !== 'demo')) {
     input.value = '';
     input.dispatchEvent(new Event('input'));
-    openCanvasViewer();
+    if (message === '/usage') openBilling();
+    else openCanvasViewer();
     return;
   }
   let generation = state.generation;

@@ -402,6 +402,13 @@
 #agent-input { width: 100%; padding: 8px; border: 1px solid var(--detail-line); border-radius: 8px; resize: vertical; }
 @media (max-width: 640px) { .agent-link { margin-left: 0; max-width: 100%; } }
 
+#billing-section { scroll-margin-block: 16px; }
+.billing-scopes { display: flex; background: var(--detail-surface); border-radius: 8px; padding: 3px; margin-bottom: 9px; }
+.billing-scopes button { flex: 1; font-size: 12px; padding: 5px 2px; color: var(--detail-muted); border-radius: 6px; }
+.billing-scopes button[aria-pressed=true] { background: #fff; color: var(--detail-blue); box-shadow: 0 1px 3px #1329521a; font-weight: 550; }
+#billing-rows { font-variant-numeric: tabular-nums; }
+#billing-rows > div:nth-child(-n+2) dd { font-weight: 600; }
+#billing-note { font-size: 11.5px; line-height: 1.6; color: var(--detail-muted); margin: 8px 0 0; }
 #usage-section strong { font-size: 14px; font-variant-numeric: tabular-nums; }
 #usage-bar { display: block; width: 100%; height: 6px; margin: 10px 0; accent-color: #355dbe; }
 #usage-detail { color: #586473; font-size: 12px; line-height: 1.7; }

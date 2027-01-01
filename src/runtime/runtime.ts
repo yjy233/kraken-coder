@@ -271,7 +271,9 @@ export class AgentRuntime {
     const active = this.active.get(agent.id);
     if (!active || this.nodes.get(agent.id)?.turnId !== agent.turnId) return;
     const source = { agentId: agent.id, turnId: agent.turnId };
-    if (event.type === 'model.start') {
+    if (event.type === 'agent.usage') {
+      this.options.emit({ ...event, ...source });
+    } else if (event.type === 'model.start') {
       active.step = Number(event.step) + 1;
       active.draft = {};
       this.options.emit({ type: 'agent.progress', ...source, kind: 'step', step: active.step });

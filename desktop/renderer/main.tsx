@@ -10,6 +10,7 @@ import { useWorkspace, type Workspace } from './useWorkspace.js';
 import { projectTimeline } from './session.js';
 import { Inspector, Transcript } from './Conversation.js';
 import { ContextUsage, efforts } from './ContextUsage.js';
+import { Billing } from './Billing.js';
 import { Dialog, permissions, SettingsDialog } from './Settings.js';
 import { Browser } from './Browser.js';
 import { CanvasViewer } from './CanvasCard.js';
@@ -41,7 +42,7 @@ function when(timestamp: string) {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-type Modal = 'settings' | 'context' | 'schedules' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | 'canvas' | null;
+type Modal = 'settings' | 'context' | 'usage' | 'schedules' | 'keys' | 'search' | 'forget' | 'archives' | 'delete' | 'help' | 'skills' | 'plugins' | 'canvas' | null;
 
 function Sidebar({ workspace: w, hide, show, remove }: {
   remove: (session: SessionSummary) => void;
@@ -190,6 +191,7 @@ function Composer({ workspace: w, empty, actions, modal, close }: {
       {local?.name === '/goal' ? <span className="goal-hint">
         {demo ? '输入离线指令作为目标，如 /goal /files' : '输入目标，每次启动或继续最多运行 5 轮。可随时暂停。'}
       </span> : <span>{running ? 'Enter 调整当前任务  ·  ⌘ Enter 排到下一轮' : demo ? '离线 Demo 仅支持预设指令' : 'Shift + Enter 换行'}</span>}
+      <Billing events={current.events} demo={demo} active={modal === 'usage'} open={actions.usage} close={close} />
       <ContextUsage config={config} events={current.events} open={actions.context} />
     </div>
     {empty && local?.name !== '/goal' && <div className="suggestions">
@@ -312,7 +314,7 @@ function App() {
           <Transcript key={w.key} workspace={w} timeline={timeline} />
         </AgentSelection.Provider>}
         <Composer key={w.key} workspace={w} empty={empty} modal={modal} close={close} actions={{
-          settings, context: () => show('context'), canvas: () => show('canvas'), schedules: () => show('schedules'),
+          settings, context: () => show('context'), usage: () => show('usage'), canvas: () => show('canvas'), schedules: () => show('schedules'),
           review: () => setPane('review'), browser: () => setPane('browser'), chrome, archives: () => show('archives'),
           remove: askDelete, extensions: show, help: () => show('help'),
         }} />

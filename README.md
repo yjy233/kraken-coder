@@ -42,6 +42,7 @@ npm run desktop:package
 
 输入 `/` 查看命令。用 `/model` 选择 OpenRouter，首次选择时预填 `deepseek/deepseek-v4.1-flash-1214`。点击输入框右下方的**上下文窗口**，或输入 `/context`，在第一条消息前就能选自动识别、32K 至 1M 预设或自定义 token 数。在线模型还可设置推理强度。悬停查看最近一次请求的输入、输出和压缩阈值。见[用量与压缩规则](docs/05-sessions-and-context.md#l4-的预算)。
 
+- 输入 `/usage`，或点击桌面输入框下方、Web 顶栏的用量摘要，查看[会话费用和缓存命中](docs/05-sessions-and-context.md#会话费用和缓存命中)。可切换整个会话、本轮和最近请求。
 - `/goal 修复失败的测试并验证` 启动目标，`/pause` 暂停，`/resume` 继续。主 Agent 每轮默认最多请求模型 2,000 次，连续 10 分钟无模型输出才触发空闲超时。
 - 点击侧栏「定时任务」或输入 `/schedule`，可安排单次、固定间隔、每天或每周运行。每次执行都会新建会话。请保持客户端运行，详见[定时任务](docs/13-desktop-architecture.md#定时任务)。
 - `/browser` 打开内置浏览器，`/chrome` 打开独立的外部 Chrome。受控标签页的标题带 `🔵 Kraken ·` 前缀。两者在完全权限下均可连续操作，只读模式禁止模型操作，其他模式逐次确认。

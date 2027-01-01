@@ -76,7 +76,58 @@ test('Responses progress includes hidden tool arguments, reasoning summaries and
     [500_000, { type: 'response.completed', response: completed }],
   ]);
   const reply = await new ResponsesProvider(options).complete([], [], signal());
-  assert.deepEqual(reply.usage, { inputTokens: 83, outputTokens: 17, totalTokens: 100 });
+  assert.deepEqual(reply.usage, { inputTokens: 83, outputTokens: 17, totalTokens: 100, reasoningTokens: 12 });
+});
+
+test('OpenRouter SSE merges usage snapshots and charges the final account cost exactly once', async t => {
+  stream(t, [
+    [1, { ...choice({ content: 'done' }, 'stop'), usage: { prompt_tokens: 80, completion_tokens: 20,
+      prompt_tokens_details: { cached_tokens: 50 }, cost: 0.002 } }],
+    [1, { choices: [], usage: { total_tokens: 100, prompt_tokens_details: { cache_write_tokens: 12 },
+      completion_tokens_details: { reasoning_tokens: 14 }, cost: 0.003, cost_details: { upstream_inference_cost: 5 } } }],
+    [1, { choices: [], usage: { cost: 0.003 } }],
+    [1, 'data: [DONE]'],
+  ]);
+  const provider = new CompatibleProvider({ ...options, baseUrl: modelProfiles.openrouter.baseUrl }, reference.decodeChat);
+  assert.deepEqual((await provider.complete([], [], signal())).usage, { inputTokens: 80, outputTokens: 20, totalTokens: 100,
+    cachedInputTokens: 50, cacheWriteTokens: 12, reasoningTokens: 14, cost: 0.003, currency: 'USD' });
+});
+
+test('Responses and Chat JSON preserve raw zero counts, missing currencies and endpoint-specific USD', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: unknown) => Response.json(String(url).endsWith('/responses')
+    ? { ...completed, usage: { ...completed.usage, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 12 }, cost: 0 } }
+    : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'done' } }],
+        usage: { prompt_tokens: 83, completion_tokens: 17, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 83, cost: 0 } }));
+  for (const baseUrl of [options.baseUrl, modelProfiles.openrouter.baseUrl]) {
+    const config = { ...options, baseUrl };
+    const expected = { inputTokens: 83, outputTokens: 17, totalTokens: 100, cachedInputTokens: 0, cost: 0,
+      ...(baseUrl === options.baseUrl ? {} : { currency: 'USD' }) };
+    const chat = new CompatibleProvider(config, reference.decodeChat);
+    assert.deepEqual((await chat.complete([], [], signal())).usage, expected);
+    assert.deepEqual((await new ResponsesProvider(config).complete([], [], signal())).usage,
+      { ...expected, reasoningTokens: 12, cacheWriteTokens: 12 });
+  }
+});
+
+test('invalid accounting details do not discard valid token counts or imply a cache miss', () => {
+  const input = { prompt_tokens: 40, completion_tokens: 10 };
+  const counts = { inputTokens: 40, outputTokens: 10, totalTokens: 50 };
+  for (const value of [undefined, null, '0', NaN, Infinity, -1, false, Number.MAX_VALUE]) {
+    assert.deepEqual(tokenUsage({ ...input, cost: value, currency: 'USD', prompt_tokens_details: { cached_tokens: value },
+      output_tokens_details: { reasoning_tokens: value }, cache_write_tokens: value }), counts);
+  }
+  for (const details of [
+    { prompt_cache_hit_tokens: 30, prompt_cache_miss_tokens: 40 },
+    { prompt_cache_hit_tokens: 41, completion_tokens_details: { reasoning_tokens: 11 }, cache_write_tokens: 41 },
+    { prompt_cache_miss_tokens: 42, cost_details: { upstream_inference_cost: 1 } },
+    { prompt_tokens_details: { cached_tokens: 2.5, cache_write_tokens: 0.7 } },
+  ]) assert.deepEqual(tokenUsage({ ...input, ...details }), counts);
+  assert.deepEqual(tokenUsage({ ...input, prompt_cache_miss_tokens: 35, cost: 0.25, currency: 'cny' }),
+    { ...counts, cachedInputTokens: 5, cost: 0.25, currency: 'CNY' });
+  assert.deepEqual(tokenUsage({ ...input, prompt_cache_hit_tokens: 31, prompt_cache_miss_tokens: 9, cost_usd: 0.01,
+    prompt_tokens_details: { cached_tokens: 31, cache_write_tokens: 10 } }),
+    { ...counts, cachedInputTokens: 31, cost: 0.01, currency: 'USD' });
+  assert.deepEqual(tokenUsage({ ...input, cost: 1.25, currency: 'not money' }), { ...counts, cost: 1.25 });
 });
 
 test('heartbeats, empty deltas and usage cannot postpone a ten-minute model stall', async t => {

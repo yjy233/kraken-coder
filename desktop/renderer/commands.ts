@@ -5,6 +5,7 @@ const local = [
   ['/new', '新建会话'],
   ['/model', '选择平台和模型'],
   ['/context', '设置最大上下文窗口和自动压缩阈值'],
+  ['/usage', '查看会话费用、缓存命中率和 token 用量'],
   ['/canvas', '预览 Canvas JSON 或打开 Obsidian 画布'],
   ['/settings', '打开项目设置'],
   ['/schedule', '新建或管理当前项目的定时任务'],

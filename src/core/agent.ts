@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { AgentRuntime, type ChildRun } from '../runtime/runtime.js';
 import { registerAgentTools } from '../runtime/tools.js';
-import type { Emit, LoopRuntime, Message, Provider } from './types.js';
+import type { Emit, Event, LoopRuntime, Message, Provider } from './types.js';
 import { errorText } from './validation.js';
 import { algorithms } from '../learning/index.js';
 import { Workspace } from '../tools/workspace.js';
@@ -47,6 +47,19 @@ export interface AgentOptions {
   acknowledgeJob?(id: string): void;
 }
 const processInstance = randomUUID();
+
+/** Nested calls contribute to the bill, but have their own prompts and context limits. */
+function nestedUsage(type: 'agent.usage' | 'review.usage', emit: Emit): Emit {
+  return event => {
+    if (event.final !== true) return;
+    const usage: Event = { type, final: true, source: event.source };
+    for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'cachedInputTokens', 'cacheWriteTokens',
+      'reasoningTokens', 'cost', 'currency']) {
+      if (event[key] !== undefined) usage[key] = event[key];
+    }
+    emit(usage);
+  };
+}
 
 /** Only human messages from the task that launched this job can authorize new actions. */
 function originatingUserMessages(records: RecordLine[], turnId: string): string[] {
@@ -142,7 +155,9 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
       'Report concise findings and evidence to your parent. Your final answer is delivered automatically.\n[Kraken subagent ' + child.agent.path + ']';
     const raw = store.messages(provider.name), restored = alg.replay(raw);
     let lastUsage = store.records.findLast(row => row.event.type === 'context.usage')?.event;
-    const observeUsage: Emit = event => { lastUsage = event; emit(event); };
+    const observeUsage: Emit = child
+      ? nestedUsage('agent.usage', event => tree.childEvent(child.agent, event))
+      : event => { lastUsage = event; emit(event); };
     const turnId = options.turnId ?? randomUUID();
     const originatingTask = typeof input === 'string' ? [] : originatingUserMessages(store.records, input.origin_turn_id);
     const userMessages = typeof input === 'string' ? [input] : [...originatingTask];
@@ -188,7 +203,8 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     active.throwIfAborted();
     if (!child) emit({ type: 'context.budget', budget });
     const reviewer = config.approval === 'auto-review' && config.provider !== 'demo'
-      ? createReviewer(() => createProvider(config, () => {}, apiKey), workspace.root, userMessages, budget)
+      ? createReviewer(() => trackContext(createProvider(config, () => {}, apiKey), budget, nestedUsage('review.usage', emit)),
+        workspace.root, userMessages, budget)
       : undefined;
     const registry = new ToolRegistry({
       policy: config.approval, workspace: options.disableCommandRules ? undefined : workspace.root, shellEnabled: options.allowShell === true,
@@ -248,7 +264,7 @@ export async function runTurn(options: AgentOptions, input: string | JobResult, 
     let measuredPrefix: { length: number; messages: Message[] } | undefined;
     let stopHookActive = false;
     const answer = await alg.runLoop([system, ...restored, user], {
-      provider: withModelHooks(trackContext(provider, budget, child ? undefined : observeUsage), turnHooks), tools: schemas, maxSteps: config.maxSteps, signal: active, emit, checkpoint,
+      provider: withModelHooks(trackContext(provider, budget, observeUsage), turnHooks), tools: schemas, maxSteps: config.maxSteps, signal: active, emit, checkpoint,
       takeSteering: child ? undefined : () => {
         tree.steeringConsumed();
         return options.takeSteering?.() ?? [];

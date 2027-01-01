@@ -40,7 +40,18 @@ export interface Schema {
   maximum?: number;
 }
 export interface ToolSpec { name: string; description: string; parameters: Schema }
-export interface TokenUsage { inputTokens: number; outputTokens: number; totalTokens: number }
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  /** Subsets of inputTokens and outputTokens. Missing counters are unknown. */
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+  /** Provider-reported charge for the whole request, including cache and tools. */
+  cost?: number;
+  currency?: string;
+}
 export interface ModelReply extends Omit<Message, 'role' | 'toolCallId' | 'steered' | 'skillContext' | 'hookContext' | 'hookFeedback' | 'jobStarted' | 'jobResult' | 'agentMail' | 'agentInputId'> { usage?: TokenUsage }
 export interface Provider {
   name: string;

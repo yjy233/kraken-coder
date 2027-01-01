@@ -2,6 +2,7 @@ import { tokenUsage } from '../context/usage.js';
 import type { Emit, Message, ModelReply, Provider, ToolSpec } from '../core/types.js';
 import { object, string, validateReply } from '../core/validation.js';
 import { apiUrl, boundedText, post, withRequestTimeout, type HttpOptions } from './http.js';
+import { profileForBaseUrl } from './profiles.js';
 import { sse } from './sse.js';
 export function responseInput(messages: readonly Message[]): unknown[] {
   return messages.flatMap((m): unknown[] => {
@@ -12,7 +13,7 @@ export function responseInput(messages: readonly Message[]): unknown[] {
     return items;
   });
 }
-export function decodeResponse(value: unknown): ModelReply {
+export function decodeResponse(value: unknown, defaultCurrency?: 'USD'): ModelReply {
   const response = object(value);
   if (response.status !== 'completed') throw new Error(`Incomplete response: ${String(response.status)}`);
   if (!Array.isArray(response.output)) throw new Error('Responses output must be an array');
@@ -37,7 +38,7 @@ export function decodeResponse(value: unknown): ModelReply {
     } else throw new Error(`Unsupported Responses item: ${String(item.type)}`);
   }
   if (summaries.length) reply.reasoningContent = summaries.join('\n\n');
-  const usage = tokenUsage(response.usage);
+  const usage = tokenUsage(response.usage, defaultCurrency);
   if (usage) reply.usage = usage;
   validateReply(reply); return reply;
 }
@@ -57,7 +58,8 @@ export class ResponsesProvider implements Provider {
       include: ['reasoning.encrypted_content'],
       tools: tools.map(t => ({ type: 'function', ...t, strict: false })),
     }, timeout);
-    if (!response.headers.get('content-type')?.includes('text/event-stream')) return decodeResponse(JSON.parse(await boundedText(response, progress)));
+    const currency = profileForBaseUrl(this.options.baseUrl) === 'openrouter' ? 'USD' : undefined;
+    if (!response.headers.get('content-type')?.includes('text/event-stream')) return decodeResponse(JSON.parse(await boundedText(response, progress)), currency);
     if (!response.body) throw new Error('Empty Responses stream');
     for await (const raw of sse(response.body)) {
       const event = object(raw);
@@ -72,7 +74,7 @@ export class ResponsesProvider implements Provider {
       }
       if (['error', 'response.failed', 'response.incomplete'].includes(String(event.type))) throw new Error(`Responses stream failed: ${String(event.type)}`);
       // 未收到 completed 的部分文本绝不能作为成功回合落盘，更不能执行半个工具调用。
-      if (event.type === 'response.completed') return decodeResponse(event.response);
+      if (event.type === 'response.completed') return decodeResponse(event.response, currency);
     }
     throw new Error('Responses stream ended without response.completed');
   }

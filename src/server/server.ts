@@ -64,7 +64,7 @@ export async function startAgentServer(options: AgentServerOptions): Promise<Age
     '/canvas.js': [fileURLToPath(new URL('../client/canvas.js', import.meta.url)), 'text/javascript; charset=utf-8'],
     '/client.js': [fileURLToPath(new URL('../client/client.js', import.meta.url)), 'text/javascript; charset=utf-8'],
   };
-  for (const name of ['canvas-model', 'canvas-widgets', 'canvas-geo', 'canvas-world', 'canvas-chart', 'canvas-graph', 'canvas-viewer']) {
+  for (const name of ['billing', 'canvas-model', 'canvas-widgets', 'canvas-geo', 'canvas-world', 'canvas-chart', 'canvas-graph', 'canvas-viewer']) {
     assets['/' + name + '.js'] = [fileURLToPath(new URL('../client/' + name + '.js', import.meta.url)), 'text/javascript; charset=utf-8'];
   }
   for (const name of ['canvas', 'canvas-geo', 'canvas-chart', 'canvas-graph']) {

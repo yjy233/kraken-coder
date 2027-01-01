@@ -1,4 +1,4 @@
-import { tokenUsage } from '../context/usage.js';
+import { mergeUsage, tokenUsage } from '../context/usage.js';
 import type { Algorithms, Emit, Message, ModelReply, Provider, ToolSpec } from '../core/types.js';
 import { object, string } from '../core/validation.js';
 import { apiUrl, boundedText, post, withRequestTimeout, type HttpOptions } from './http.js';
@@ -48,7 +48,7 @@ export class CompatibleProvider implements Provider {
   }
   private decodeResponse(value: unknown): ModelReply {
     const reply = this.decode(value);
-    const usage = tokenUsage(object(value).usage);
+    const usage = tokenUsage(object(value).usage, this.openRouter ? 'USD' : undefined);
     if (usage) reply.usage = usage;
     if (!this.openRouter) return reply;
     const choices = object(value).choices as unknown[];
@@ -81,7 +81,7 @@ export class CompatibleProvider implements Provider {
     const calls = new Map<number, StreamCall>();
     for await (const raw of sse(response.body, true)) {
       const chunk = object(raw);
-      if (chunk.usage != null) usage = chunk.usage;
+      if (chunk.usage != null) usage = mergeUsage(usage, chunk.usage);
       if (chunk.error) throw new Error('Chat completion stream failed');
       if (!Array.isArray(chunk.choices)) throw new Error('Invalid streamed choices');
       if (!chunk.choices.length) continue; // Optional usage-only chunk.
